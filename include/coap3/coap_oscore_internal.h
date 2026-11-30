@@ -107,6 +107,11 @@ coap_pdu_t *coap_oscore_new_pdu_encrypted_lkd(coap_session_t *session,
                                               coap_bin_const_t *kid_context,
                                               oscore_partial_iv_t send_partial_iv);
 
+/* The supplied client's authenticated inbound state is borrowed for this send. */
+coap_pdu_t *coap_oscore_encrypt_reply(coap_session_t *session,
+                                     coap_pdu_t *pdu,
+                                     oscore_association_t *inbound);
+
 /**
  * Decrypts the OSCORE-encrypted parts of @p pdu when OSCORE is used.
  * This function returns the decrypted PDU or @c NULL on error.
@@ -121,7 +126,8 @@ coap_pdu_t *coap_oscore_new_pdu_encrypted_lkd(coap_session_t *session,
  */
 struct coap_pdu_t *coap_oscore_decrypt_pdu(coap_session_t *session,
                                            coap_pdu_t *pdu,
-                                           coap_queue_t **matched);
+                                           coap_queue_t **matched,
+                                           oscore_association_t **inbound);
 
 /**
  * Cleanup all allocated OSCORE information.

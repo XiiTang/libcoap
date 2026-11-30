@@ -501,3 +501,27 @@ retransmit errors signal DTLS_ERROR before the existing teardown. Keep ordinary
 native close and release behavior. Boundless consumes the event in the
 Controlled CoAP adapter. Its independent TinyDTLS peer exercises successful and
 wrong-key openings.
+
+### Supplied client control backlog and inbound OSCORE custody
+
+Upstream `coap_session_delay_pdu` can append another delayed control PDU
+when a reliable write accepts zero bytes. Signaling callers can discard send
+status. In the supplied message layer the single append checks for 16
+queued non-application PDUs before allocating or moving a node. The refusal
+reports a private capacity event on the supplied session. Application
+attempts retain their existing retirement owner and credit accounting.
+
+Upstream creates or refreshes a request-side OSCORE association in the
+session token table before authenticated decode completes. A suppressed
+reply skips the encoder's removal. The supplied client passes a detached
+association from authenticated decode to the synchronous response sender.
+Dispatch cleanup owns it through success, a suppressed reply or a failed
+send. Delayed output owns the ciphertext. Equal outbound tokens keep their
+own associations. The ordinary server continues to keep exchange state in
+its existing owner.
+
+The binding's `supplied_control_backlog_drains_at_its_limit_and_refuses_the_next_pdu`
+and `supplied_oscore_inbound_reply_keeps_no_token_and_preserves_the_outbound_exchange`
+passed on Windows x64 with these source changes. They check drain and refusal
+with an independently admitted application PDU, plus answered, suppressed
+and unauthenticated inbound OSCORE requests with a live outbound exchange.

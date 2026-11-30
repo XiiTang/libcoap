@@ -102,6 +102,8 @@ typedef enum {
   COAP_EVENT_BAD_PACKET         = 0x5001,
   /** Triggered when a message is retransmitted */
   COAP_EVENT_MSG_RETRANSMITTED  = 0x5002,
+  /** A supplied client could not retain another deferred control PDU */
+  COAP_EVENT_RUNTIME_CONTROL_QUEUE_FULL = 0x5003,
 
   /*
    * OSCORE events

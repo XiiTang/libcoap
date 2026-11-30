@@ -1751,11 +1751,17 @@ error:
 }
 
 static coap_mid_t
-coap_send_internal_mode(coap_session_t *session, coap_pdu_t *pdu, int *close_output_failed) {
+coap_send_internal_mode(coap_session_t *session, coap_pdu_t *pdu,
+                        int *close_output_failed, struct oscore_association_t *inbound,
+                        int scoped_reply) {
   coap_queue_t *initial_con = NULL;
   ssize_t bytes_written;
   coap_opt_iterator_t opt_iter;
 
+#if !COAP_OSCORE_SUPPORT
+  (void)inbound;
+  (void)scoped_reply;
+#endif
   pdu->session = session;
   if (pdu->code == COAP_RESPONSE_CODE(508)) {
     /*
@@ -1925,8 +1931,9 @@ coap_send_internal_mode(coap_session_t *session, coap_pdu_t *pdu, int *close_out
       pdu->type != COAP_MESSAGE_RST &&
       !(pdu->type == COAP_MESSAGE_ACK && pdu->code == COAP_EMPTY_CODE)) {
     /* Refactor PDU as appropriate RFC8613 */
-    coap_pdu_t *osc_pdu = coap_oscore_new_pdu_encrypted_lkd(session, pdu, NULL,
-                                                            0);
+    coap_pdu_t *osc_pdu = scoped_reply
+        ? coap_oscore_encrypt_reply(session, pdu, inbound)
+        : coap_oscore_new_pdu_encrypted_lkd(session, pdu, NULL, 0);
 
     if (osc_pdu == NULL) {
       coap_log_warn("OSCORE: PDU could not be encrypted\n");
@@ -1992,13 +1999,13 @@ error:
 
 coap_mid_t
 coap_send_internal(coap_session_t *session, coap_pdu_t *pdu) {
-  return coap_send_internal_mode(session, pdu, NULL);
+  return coap_send_internal_mode(session, pdu, NULL, NULL, 0);
 }
 
 coap_mid_t
 coap_send_runtime_close_notice(coap_session_t *session, coap_pdu_t *pdu,
                                int *output_failed) {
-  return coap_send_internal_mode(session, pdu, output_failed);
+  return coap_send_internal_mode(session, pdu, output_failed, NULL, 0);
 }
 
 coap_mid_t
@@ -2025,7 +2032,7 @@ coap_send_runtime_notice(coap_session_t *session, coap_pdu_t *pdu, int close) {
       (close || !session->delayqueue)) {
     pdu->type = COAP_PROTO_RELIABLE(session->proto) ? COAP_MESSAGE_CON : COAP_MESSAGE_NON;
     pdu->session = session;
-    mid = coap_send_internal_mode(session, pdu, &output_failed);
+    mid = coap_send_internal_mode(session, pdu, &output_failed, NULL, 0);
   } else {
     coap_delete_pdu_lkd(pdu);
   }
@@ -3264,7 +3271,8 @@ static coap_str_const_t coap_default_uri_wellknown = {
 static coap_resource_t resource_uri_wellknown;
 
 static void
-handle_request(coap_context_t *context, coap_session_t *session, coap_pdu_t *pdu) {
+handle_request(coap_context_t *context, coap_session_t *session, coap_pdu_t *pdu,
+               struct oscore_association_t *inbound, int scoped_reply) {
   coap_method_handler_t h = NULL;
   coap_pdu_t *response = NULL;
   coap_opt_filter_t opt_filter;
@@ -3805,7 +3813,7 @@ skip_handler:
         goto finish;
       }
 #endif /* COAP_Q_BLOCK_SUPPORT */
-      if (coap_send_internal(session, response) == COAP_INVALID_MID) {
+      if (coap_send_internal_mode(session, response, NULL, inbound, scoped_reply) == COAP_INVALID_MID) {
         coap_log_debug("cannot send response for mid=0x%04x\n", mid);
       }
     } else {
@@ -4312,7 +4320,11 @@ coap_dispatch(coap_context_t *context, coap_session_t *session,
                          session->type == COAP_SESSION_TYPE_CLIENT &&
                          COAP_PROTO_NOT_RELIABLE(session->proto);
   int native_admitted = 0;
+  int scoped_reply = context->runtime_message_layer &&
+                     session->type == COAP_SESSION_TYPE_CLIENT && COAP_PDU_IS_REQUEST(pdu);
+  struct oscore_association_t *inbound = NULL;
   coap_queue_t *matched = NULL;
+  (void)inbound;
 #if COAP_OSCORE_SUPPORT
   coap_opt_iterator_t opt_iter;
   coap_pdu_t *dec_pdu = NULL;
@@ -4353,7 +4365,7 @@ coap_dispatch(coap_context_t *context, coap_session_t *session,
         if (!response) {
           coap_log_warn("coap_dispatch: cannot create error response\n");
         } else {
-          if (coap_send_internal(session, response) == COAP_INVALID_MID)
+          if (coap_send_internal_mode(session, response, NULL, inbound, scoped_reply) == COAP_INVALID_MID)
             coap_log_warn("coap_dispatch: error sending response\n");
         }
       } else {
@@ -4404,13 +4416,14 @@ coap_dispatch(coap_context_t *context, coap_session_t *session,
 #endif /* COAP_SERVER_SUPPORT */
     if (decrypt) {
       /* find message id in sendqueue to stop retransmission and get sent */
-      if (!context->runtime_replay)
+      if (!scoped_reply && !context->runtime_replay)
         coap_remove_from_queue(&context->sendqueue, session, pdu->mid, &pdu->actual_token, &sent);
       /* Bump ref so pdu is not freed of, and keep a pointer to it */
       orig_pdu = pdu;
       coap_pdu_reference_lkd(orig_pdu);
       if ((dec_pdu = coap_oscore_decrypt_pdu(session, pdu,
-                                             admit_inner ? &matched : NULL)) == NULL) {
+                                             admit_inner ? &matched : NULL,
+                                             scoped_reply ? &inbound : NULL)) == NULL) {
         if (session->recipient_ctx == NULL ||
             session->recipient_ctx->initial_state == 0) {
           coap_log_warn("OSCORE: PDU could not be decrypted\n");
@@ -4419,7 +4432,7 @@ coap_dispatch(coap_context_t *context, coap_session_t *session,
         coap_delete_pdu_lkd(orig_pdu);
         return;
       } else {
-        if (context->runtime_replay &&
+        if (!scoped_reply && context->runtime_replay &&
             (!admit_inner || (runtime_datagram && pdu->type != COAP_MESSAGE_ACK)))
           coap_remove_from_queue(&context->sendqueue, session, pdu->mid, &pdu->actual_token, &sent);
         session->oscore_encryption = 1;
@@ -4648,7 +4661,7 @@ coap_dispatch(coap_context_t *context, coap_session_t *session,
 
   case COAP_MESSAGE_NON:
     /* Preserve a node already detached during OSCORE dispatch. */
-    if (!sent && (!runtime_datagram || COAP_PDU_IS_RESPONSE(pdu)))
+    if (!sent && !scoped_reply && (!runtime_datagram || COAP_PDU_IS_RESPONSE(pdu)))
       coap_remove_from_queue(&context->sendqueue, session, pdu->mid, &pdu->actual_token, &sent);
     /* The supplied client has already admitted its responses. */
     if ((!runtime_datagram || !COAP_PDU_IS_RESPONSE(pdu)) &&
@@ -4677,7 +4690,7 @@ coap_dispatch(coap_context_t *context, coap_session_t *session,
         if (!response) {
           coap_log_warn("coap_dispatch: cannot create error response\n");
         } else {
-          if (coap_send_internal(session, response) == COAP_INVALID_MID)
+          if (coap_send_internal_mode(session, response, NULL, inbound, scoped_reply) == COAP_INVALID_MID)
             coap_log_warn("coap_dispatch: error sending response\n");
         }
       } else {
@@ -4707,7 +4720,7 @@ coap_dispatch(coap_context_t *context, coap_session_t *session,
 #endif /* !COAP_DISABLE_TCP */
 #if COAP_SERVER_SUPPORT
     if (COAP_PDU_IS_REQUEST(pdu))
-      handle_request(context, session, pdu);
+      handle_request(context, session, pdu, inbound, scoped_reply);
     else
 #endif /* COAP_SERVER_SUPPORT */
 #if COAP_CLIENT_SUPPORT
@@ -4761,6 +4774,7 @@ cleanup:
   coap_delete_pdu_lkd(orig_pdu);
   coap_delete_node_lkd(sent);
 #if COAP_OSCORE_SUPPORT
+  oscore_free_association(inbound);
   coap_delete_pdu_lkd(dec_pdu);
 #endif /* COAP_OSCORE_SUPPORT */
 }
@@ -4906,7 +4920,7 @@ coap_check_async(coap_context_t *context, coap_tick_t now) {
   LL_FOREACH_SAFE(context->async_state, async, tmp) {
     if (async->delay != 0 && async->delay <= now) {
       /* Send off the request to the application */
-      handle_request(context, async->session, async->pdu);
+      handle_request(context, async->session, async->pdu, NULL, 0);
 
       /* Remove this async entry as it has now fired */
       coap_free_async_lkd(async->session, async);

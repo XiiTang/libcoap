@@ -742,6 +742,19 @@ coap_session_set_mtu(coap_session_t *session, unsigned mtu) {
 ssize_t
 coap_session_delay_pdu(coap_session_t *session, coap_pdu_t *pdu,
                        coap_queue_t *node) {
+  if (session->context->runtime_message_layer && !pdu->runtime_application) {
+    coap_queue_t *queued;
+    unsigned int control = 0;
+
+    LL_FOREACH(session->delayqueue, queued) {
+      if (!queued->pdu->runtime_application &&
+          ++control == COAP_RUNTIME_PENDING_CONTROL_PDUS) {
+        coap_handle_event_lkd(session->context,
+                              COAP_EVENT_RUNTIME_CONTROL_QUEUE_FULL, session);
+        return COAP_INVALID_MID;
+      }
+    }
+  }
   if (node) {
     coap_queue_t *removed = NULL;
     coap_remove_from_queue(&session->context->sendqueue, session, node->id, NULL, &removed);

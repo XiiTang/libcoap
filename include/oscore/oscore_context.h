@@ -253,6 +253,14 @@ oscore_ctx_t *oscore_find_context(const coap_context_t *c_context,
 
 void oscore_free_association(oscore_association_t *association);
 
+oscore_association_t *oscore_make_association(coap_session_t *session,
+                           coap_pdu_t *sent_pdu,
+                           coap_bin_const_t *token,
+                           oscore_recipient_ctx_t *recipient_ctx,
+                           coap_bin_const_t *aad,
+                           coap_bin_const_t *nonce,
+                           coap_bin_const_t *partial_iv,
+                           int is_observe);
 int oscore_new_association(coap_session_t *session,
                            coap_pdu_t *sent_pdu,
                            coap_bin_const_t *token,

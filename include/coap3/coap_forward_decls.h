@@ -88,6 +88,7 @@ typedef struct coap_oscore_conf_t coap_oscore_conf_t;
  * PDU information.
  */
 typedef struct coap_pdu_t coap_pdu_t;
+struct oscore_association_t;
 
 /* ************* coap_proxy_internal.h ***************** */
 

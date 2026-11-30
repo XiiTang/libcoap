@@ -38,6 +38,9 @@
 #include "coap_session.h"
 #include "coap_debug.h"
 
+/** Maximum deferred control PDUs in a supplied message-layer session. */
+#define COAP_RUNTIME_PENDING_CONTROL_PDUS 16
+
 /**
  * @ingroup application_api
  * @defgroup context Context Handling

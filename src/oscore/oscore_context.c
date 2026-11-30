@@ -687,14 +687,19 @@ oscore_free_association(oscore_association_t *association) {
 }
 
 #ifdef COAP_RUNTIME_TEST
+size_t
+coap_session_test_oscore_associations(coap_session_t *session) {
+  return HASH_COUNT(session->associations);
+}
+
 void
 coap_context_test_refuse_oscore_snapshot_payload(coap_context_t *context) {
   context->runtime_refuse_oscore_snapshot_payload = 1;
 }
 #endif /* COAP_RUNTIME_TEST */
 
-int
-oscore_new_association(coap_session_t *session,
+oscore_association_t *
+oscore_make_association(coap_session_t *session,
                        coap_pdu_t *sent_pdu,
                        coap_bin_const_t *token,
                        oscore_recipient_ctx_t *recipient_ctx,
@@ -706,7 +711,7 @@ oscore_new_association(coap_session_t *session,
 
   association = coap_malloc_type(COAP_STRING, sizeof(oscore_association_t));
   if (association == NULL)
-    return 0;
+    return NULL;
 
   memset(association, 0, sizeof(oscore_association_t));
   association->recipient_ctx = recipient_ctx;
@@ -777,12 +782,29 @@ oscore_new_association(coap_session_t *session,
       goto error;
   }
 
-  OSCORE_ASSOCIATIONS_ADD(session->associations, association);
-  return 1;
+  return association;
 
 error:
   oscore_free_association(association);
-  return 0;
+  return NULL;
+}
+
+int
+oscore_new_association(coap_session_t *session,
+                       coap_pdu_t *sent_pdu,
+                       coap_bin_const_t *token,
+                       oscore_recipient_ctx_t *recipient_ctx,
+                       coap_bin_const_t *aad,
+                       coap_bin_const_t *nonce,
+                       coap_bin_const_t *partial_iv,
+                       int is_observe) {
+  oscore_association_t *association = oscore_make_association(
+      session, sent_pdu, token, recipient_ctx, aad, nonce, partial_iv, is_observe);
+
+  if (!association)
+    return 0;
+  OSCORE_ASSOCIATIONS_ADD(session->associations, association);
+  return 1;
 }
 
 oscore_association_t *

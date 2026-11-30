@@ -311,11 +311,12 @@ coap_oscore_new_pdu_encrypted(coap_session_t *session,
  * Take current PDU, create a new one approriately separated as per RFC8613
  * and then encrypt / integrity check the OSCORE data
  */
-coap_pdu_t *
-coap_oscore_new_pdu_encrypted_lkd(coap_session_t *session,
+static coap_pdu_t *
+encrypt_pdu(coap_session_t *session,
                                   coap_pdu_t *pdu,
                                   coap_bin_const_t *kid_context,
-                                  oscore_partial_iv_t send_partial_iv) {
+                                  oscore_partial_iv_t send_partial_iv,
+            oscore_association_t *inbound) {
   uint8_t coap_request = COAP_PDU_IS_REQUEST(pdu) || COAP_PDU_IS_PING(pdu);
   coap_pdu_code_t code =
       coap_request ? COAP_REQUEST_CODE_POST : COAP_RESPONSE_CODE(204);
@@ -383,7 +384,7 @@ coap_oscore_new_pdu_encrypted_lkd(coap_session_t *session,
      * RFC8613 8.3 Step 1. Protecting the server's response
      * Get the Sender Context
      */
-    association = oscore_find_association(session, &pdu_token);
+    association = inbound ? inbound : oscore_find_association(session, &pdu_token);
     if (association == NULL)
       goto error;
 
@@ -664,7 +665,7 @@ coap_oscore_new_pdu_encrypted_lkd(coap_session_t *session,
   coap_delete_pdu_lkd(plain_pdu);
   plain_pdu = NULL;
 
-  if (association && association->is_observe == 0)
+  if (!inbound && association && association->is_observe == 0)
     oscore_delete_association(session, association);
   association = NULL;
 
@@ -763,6 +764,20 @@ error:
   return NULL;
 }
 
+coap_pdu_t *
+coap_oscore_new_pdu_encrypted_lkd(coap_session_t *session,
+                                  coap_pdu_t *pdu,
+                                  coap_bin_const_t *kid_context,
+                                  oscore_partial_iv_t send_partial_iv) {
+  return encrypt_pdu(session, pdu, kid_context, send_partial_iv, NULL);
+}
+
+coap_pdu_t *
+coap_oscore_encrypt_reply(coap_session_t *session, coap_pdu_t *pdu,
+                          oscore_association_t *inbound) {
+  return inbound ? encrypt_pdu(session, pdu, NULL, OSCORE_SEND_NO_IV, inbound) : NULL;
+}
+
 static void
 build_and_send_error_pdu(coap_session_t *session,
                          coap_pdu_t *rcvd,
@@ -827,7 +842,8 @@ fail_resp:
  */
 coap_pdu_t *
 coap_oscore_decrypt_pdu(coap_session_t *session,
-                        coap_pdu_t *pdu, coap_queue_t **matched) {
+                        coap_pdu_t *pdu, coap_queue_t **matched,
+                        oscore_association_t **inbound) {
   uint64_t runtime_seq = 0, runtime_window = 0;
   uint8_t runtime_initial = 0;
   int runtime_snapshot = 0;
@@ -1228,36 +1244,38 @@ coap_oscore_decrypt_pdu(coap_session_t *session,
     /*
      * Set up an association for use in the response
      */
-    association = oscore_find_association(session, &pdu_token);
-    if (association) {
-      /* Refresh the association */
-      coap_delete_bin_const(association->nonce);
-      association->nonce =
-          coap_new_bin_const(cose->nonce.s, cose->nonce.length);
-      if (association->nonce == NULL)
+    if (!inbound) {
+      association = oscore_find_association(session, &pdu_token);
+      if (association) {
+        /* Refresh the association */
+        coap_delete_bin_const(association->nonce);
+        association->nonce =
+            coap_new_bin_const(cose->nonce.s, cose->nonce.length);
+        if (association->nonce == NULL)
+          goto error;
+        coap_delete_bin_const(association->partial_iv);
+        association->partial_iv =
+            coap_new_bin_const(cose->partial_iv.s, cose->partial_iv.length);
+        if (association->partial_iv == NULL)
+          goto error;
+        coap_delete_bin_const(association->aad);
+        association->aad = coap_new_bin_const(cose->aad.s, cose->aad.length);
+        if (association->aad == NULL)
+          goto error;
+        association->recipient_ctx = rcp_ctx;
+      } else if (!oscore_new_association(session,
+                                         NULL,
+                                         &pdu_token,
+                                         rcp_ctx,
+                                         &cose->aad,
+                                         &cose->nonce,
+                                         &cose->partial_iv,
+                                         0)) {
         goto error;
-      coap_delete_bin_const(association->partial_iv);
-      association->partial_iv =
-          coap_new_bin_const(cose->partial_iv.s, cose->partial_iv.length);
-      if (association->partial_iv == NULL)
-        goto error;
-      coap_delete_bin_const(association->aad);
-      association->aad = coap_new_bin_const(cose->aad.s, cose->aad.length);
-      if (association->aad == NULL)
-        goto error;
-      association->recipient_ctx = rcp_ctx;
-    } else if (!oscore_new_association(session,
-                                       NULL,
-                                       &pdu_token,
-                                       rcp_ctx,
-                                       &cose->aad,
-                                       &cose->nonce,
-                                       &cose->partial_iv,
-                                       0)) {
-      goto error;
+      }
+      /* So association is not released when handling decrypt */
+      association = NULL;
     }
-    /* So association is not released when handling decrypt */
-    association = NULL;
   } else { /* ! coap_request */
     /* Need to do nonce before AAD because of different partial_iv */
     /*
@@ -1606,10 +1624,12 @@ coap_oscore_decrypt_pdu(coap_session_t *session,
         doing_resp_observe = 1;
         break;
       }
-      association = oscore_find_association(session, &pdu_token);
-      if (association) {
-        association->is_observe = 1;
-        association = NULL;
+      if (!inbound) {
+        association = oscore_find_association(session, &pdu_token);
+        if (association) {
+          association->is_observe = 1;
+          association = NULL;
+        }
       }
     /* Fall Through */
     default:
@@ -1685,6 +1705,17 @@ coap_oscore_decrypt_pdu(coap_session_t *session,
          rcp_ctx->last_seq, rcp_ctx->sliding_window, rcp_ctx->initial_state)) {
     oscore_roll_back_seq(rcp_ctx);
     goto error_no_ack;
+  }
+  if (inbound) {
+    /* The replay state is already persisted. The synchronous reply owns
+     * these fields even when an outbound request uses the same token. */
+    runtime_snapshot = 0;
+    if (!COAP_PDU_IS_REQUEST(decrypt_pdu))
+      goto error_no_ack;
+    *inbound = oscore_make_association(session, NULL, &pdu_token, rcp_ctx,
+                                      &cose->aad, &cose->nonce, &cose->partial_iv, 0);
+    if (!*inbound)
+      goto error_no_ack;
   }
   if (matched && !coap_request) {
     int64_t sequence = got_resp_piv ?
