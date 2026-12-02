@@ -311,7 +311,8 @@ coap_oscore_new_pdu_encrypted(coap_session_t *session,
  * same option partition and encoder. Both PDUs are owned by the caller. */
 static int
 oscore_split_pdu(const coap_pdu_t *pdu, int coap_request,
-                 coap_pdu_t *osc_pdu, coap_pdu_t **plain, uint32_t *observe) {
+                 coap_pdu_t *osc_pdu, coap_pdu_t **plain, uint32_t *observe,
+                 size_t additional_payload) {
   coap_pdu_t *plain_pdu;
   coap_bin_const_t pdu_token = coap_pdu_get_token(pdu);
   coap_opt_iterator_t opt_iter;
@@ -329,7 +330,8 @@ oscore_split_pdu(const coap_pdu_t *pdu, int coap_request,
   *plain = plain_pdu = coap_pdu_init(pdu->type,
                             pdu->code,
                             pdu->mid,
-                            pdu->used_size + 1 /* pseudo-token with actual code */);
+                            pdu->used_size + 1 /* pseudo-token with actual code */
+                            + additional_payload);
   if (plain_pdu == NULL)
     return 0;
 
@@ -439,16 +441,21 @@ coap_oscore_free_send_layout(struct coap_oscore_send_layout_t *layout) {
 /* 1 means fit, 0 means a measured refusal, -1 means a native refusal. */
 int
 coap_oscore_prepare_send_layout(coap_session_t *session, coap_pdu_t *pdu,
+                                const uint8_t *payload, size_t payload_length,
                                 size_t maximum, size_t *limit, size_t *observed) {
   struct coap_oscore_send_layout_t *layout;
   const oscore_ctx_t *context;
   cose_encrypt0_t cose[1];
   uint8_t option[48];
   size_t option_length;
+  size_t payload_extent = payload_length + (payload_length != 0);
+  size_t plaintext_extent;
+  size_t ciphertext_extent;
   coap_opt_iterator_t iter;
   int result = -1;
 
-  if (!session->recipient_ctx || !COAP_PDU_IS_REQUEST(pdu) ||
+  if (!session->recipient_ctx || !COAP_PDU_IS_REQUEST(pdu) || pdu->data ||
+      payload_length >= SIZE_MAX - pdu->used_size - 1 ||
       coap_check_option(pdu, COAP_OPTION_OSCORE, &iter))
     return -1;
   context = session->recipient_ctx->osc_ctx;
@@ -462,13 +469,15 @@ coap_oscore_prepare_send_layout(coap_session_t *session, coap_pdu_t *pdu,
   layout->sequence = context->sender_context->seq;
   layout->outer = coap_pdu_init(pdu->type, COAP_REQUEST_CODE_POST, pdu->mid, 0);
   if (!layout->outer ||
-      !oscore_split_pdu(pdu, 1, layout->outer, &layout->plain, &layout->observe))
+      !oscore_split_pdu(pdu, 1, layout->outer, &layout->plain, &layout->observe,
+                       payload_extent))
     goto done;
 
   /* The configured AES-CCM-16 modes use a two-byte plaintext length. */
-  if (layout->plain->used_size > UINT16_MAX) {
+  plaintext_extent = layout->plain->used_size + payload_extent;
+  if (plaintext_extent > UINT16_MAX) {
     *limit = UINT16_MAX;
-    *observed = layout->plain->used_size;
+    *observed = plaintext_extent;
     result = 0;
     goto done;
   }
@@ -480,19 +489,20 @@ coap_oscore_prepare_send_layout(coap_session_t *session, coap_pdu_t *pdu,
   cose_encrypt0_set_key_id(cose, context->sender_context->sender_id);
   option_length = oscore_encode_option_value(
       option, sizeof(option), cose, 0, session->b_2_step != COAP_OSCORE_B_2_NONE);
+  ciphertext_extent = plaintext_extent + AES_CCM_TAG;
   if (!coap_insert_option(layout->outer, COAP_OPTION_OSCORE, option_length, option) ||
-      !coap_add_data_after(layout->outer, layout->plain->used_size + AES_CCM_TAG) ||
-      !coap_pdu_encode_header(layout->outer, session->proto))
+      !coap_pdu_runtime_measure_size(layout->outer, session->proto,
+                                     ciphertext_extent, observed))
     goto done;
 
   *limit = maximum;
-  *observed = layout->outer->used_size;
-  if (COAP_PROTO_RELIABLE(session->proto))
-    *observed += layout->outer->hdr_size;
   if (*observed > maximum) {
     result = 0;
     goto done;
   }
+  if ((payload_length && !coap_add_data(layout->plain, payload_length, payload)) ||
+      !coap_add_data_after(layout->outer, ciphertext_extent))
+    goto done;
   pdu->runtime_oscore_layout = layout;
   return 1;
 
@@ -729,7 +739,7 @@ encrypt_pdu(coap_session_t *session,
     layout->plain = NULL;
     observe_value = layout->observe;
   } else if (!oscore_split_pdu(pdu, coap_request, osc_pdu, &plain_pdu,
-                               &observe_value)) {
+                               &observe_value, 0)) {
     goto error;
   }
   if (doing_observe) {

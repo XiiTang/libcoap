@@ -551,7 +551,8 @@ nonce before discovering the complete encoded frame. Keep those decisions
 in the ordinary libcoap client and server. The supplied client first stages
 the final options, previews its optional tag and measures the actual
 transport PDU. The protected path uses the encoder's same inner and outer
-partition, Partial IV encoder, AEAD tag and frame header. It retains the
+partition, Partial IV encoder, AEAD tag and frame header. A refused layout
+measures payload extent before copying the Body. It retains the
 selected layout through the one dispatch and validates its sequence before
 taking the nonce. Failed sizing owns neither an association nor a tag
 advance. The original send and nonce persistence paths still own failures

@@ -1411,20 +1411,23 @@ coap_check_send_need_lg_crcv(coap_session_t *session, coap_pdu_t *pdu) {
 static int
 coap_runtime_measure_lkd(coap_session_t *session, coap_pdu_t *pdu,
                          const coap_runtime_capacity_t *capacity,
+                         const uint8_t *payload, size_t length,
                          size_t *maximum, size_t *observed) {
   *maximum = capacity->reliable ? capacity->message_maximum : capacity->pdu_maximum;
 #if COAP_OSCORE_SUPPORT
   if (session->oscore_encryption)
-    return coap_oscore_prepare_send_layout(session, pdu, *maximum, maximum, observed);
+    return coap_oscore_prepare_send_layout(session, pdu, payload, length,
+                                          *maximum, maximum, observed);
 #endif
-  if (!coap_pdu_encode_header(pdu, session->proto))
+  (void)payload;
+  if (!coap_pdu_runtime_measure_size(pdu, session->proto, length, observed))
     return -1;
-  *observed = pdu->used_size + (capacity->reliable ? pdu->hdr_size : 0);
   return *observed <= *maximum;
 }
 
 int
 coap_session_runtime_measure(coap_session_t *session, coap_pdu_t *pdu, int tag,
+                             const uint8_t *payload, size_t length,
                              size_t *maximum, size_t *observed) {
   coap_runtime_capacity_t capacity;
   coap_opt_iterator_t opt_iter;
@@ -1433,7 +1436,8 @@ coap_session_runtime_measure(coap_session_t *session, coap_pdu_t *pdu, int tag,
   int measured = -1;
 
   coap_lock_lock(session->context, return -1);
-  if (!COAP_PDU_IS_REQUEST(pdu) || !coap_session_runtime_capacity(session, &capacity))
+  if (!session->context->runtime_message_layer || !COAP_PDU_IS_REQUEST(pdu) ||
+      pdu->data || !coap_session_runtime_capacity(session, &capacity))
     goto done;
   if (tag && (tag == 2 || pdu->code != COAP_REQUEST_CODE_DELETE) &&
       !coap_check_option(pdu, COAP_OPTION_RTAG, &opt_iter)) {
@@ -1443,7 +1447,8 @@ coap_session_runtime_measure(coap_session_t *session, coap_pdu_t *pdu, int tag,
       goto done;
     pdu->runtime_preview_tag = 1;
   }
-  measured = coap_runtime_measure_lkd(session, pdu, &capacity, maximum, observed);
+  measured = coap_runtime_measure_lkd(session, pdu, &capacity, payload, length,
+                                      maximum, observed);
   if (measured == 0 && pdu->runtime_preview_tag) {
     /* Request-Tag is optional when there is no room to insert it. */
     if (!coap_remove_option(pdu, COAP_OPTION_RTAG)) {
@@ -1451,8 +1456,11 @@ coap_session_runtime_measure(coap_session_t *session, coap_pdu_t *pdu, int tag,
       goto done;
     }
     pdu->runtime_preview_tag = 0;
-    measured = coap_runtime_measure_lkd(session, pdu, &capacity, maximum, observed);
+    measured = coap_runtime_measure_lkd(session, pdu, &capacity, payload, length,
+                                        maximum, observed);
   }
+  if (measured == 1 && length && !coap_add_data(pdu, length, payload))
+    measured = -1;
 done:
   coap_lock_unlock(session->context);
   return measured;

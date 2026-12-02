@@ -1613,6 +1613,31 @@ coap_pdu_encode_header(coap_pdu_t *pdu, coap_proto_t proto) {
   return pdu->hdr_size;
 }
 
+/* The same encoder determines the reliable header width before payload
+ * allocation. It writes only into the reserved header before the token. */
+int
+coap_pdu_runtime_measure_size(coap_pdu_t *pdu, coap_proto_t proto,
+                             size_t payload_length, size_t *observed) {
+  size_t option_end = pdu->used_size;
+  size_t header;
+
+  assert(!pdu->data);
+  if (payload_length >= SIZE_MAX - option_end)
+    return 0;
+  pdu->used_size += payload_length + (payload_length != 0);
+  header = coap_pdu_encode_header(pdu, proto);
+  *observed = pdu->used_size;
+  pdu->used_size = option_end;
+  if (!header)
+    return 0;
+  if (COAP_PROTO_RELIABLE(proto)) {
+    if (header > SIZE_MAX - *observed)
+      return 0;
+    *observed += header;
+  }
+  return 1;
+}
+
 coap_pdu_code_t
 coap_pdu_get_code(const coap_pdu_t *pdu) {
   return pdu->code;

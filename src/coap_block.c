@@ -4642,28 +4642,6 @@ coap_session_test_seed_request_tag(coap_session_t *session, uint32_t seed) {
 }
 #endif /* COAP_RUNTIME_TEST */
 
-int
-coap_session_runtime_tag(coap_session_t *session, coap_pdu_t *pdu, int upload) {
-  coap_opt_iterator_t iterator;
-  uint8_t encoded[4];
-  size_t size;
-  int result;
-
-  if (!session->context->runtime_message_layer || !COAP_PDU_IS_REQUEST(pdu))
-    return 0;
-  coap_lock_lock(session->context, return 0);
-  if (coap_check_option(pdu, COAP_OPTION_RTAG, &iterator)) {
-    result = 1;
-  } else if (upload || pdu->code != COAP_REQUEST_CODE_DELETE) {
-    size = coap_encode_var_safe(encoded, sizeof(encoded), ++session->tx_rtag);
-    result = coap_insert_option(pdu, COAP_OPTION_RTAG, size, encoded) != 0;
-  } else {
-    result = 0;
-  }
-  coap_lock_unlock(session->context);
-  return result;
-}
-
 /* Resolve a blockwise state's public token without modifying the wire PDU. */
 static int
 runtime_token_matches(coap_session_t *session, const coap_bin_const_t *wire,

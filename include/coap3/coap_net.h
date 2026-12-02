@@ -128,14 +128,12 @@ void coap_context_set_runtime_continuation(coap_context_t *,
 int coap_session_runtime_capacity(coap_session_t *, coap_runtime_capacity_t *);
 /* Complete encoded length when the last preparation exceeded the CSM. */
 size_t coap_session_runtime_oversize(const coap_session_t *);
-/* Attempt the ordinary optional insertion on an already allocated request.
- * Upload setup calls this before saving its template and sets upload to 1. */
-int coap_session_runtime_tag(coap_session_t *, coap_pdu_t *, int upload);
 int coap_pdu_insert_runtime_echo(coap_pdu_t *, const uint8_t *, size_t);
-/* Measure one complete supplied request against its selected transmit route.
+/* Measure a supplied request against its route and retain the payload only on fit.
  * tag is 0 (existing options), 1 (initial) or 2 (Block1 start).
  * Returns 1 if fit, 0 with measured facts if too large, -1 on native failure. */
 int coap_session_runtime_measure(coap_session_t *, coap_pdu_t *, int tag,
+                                 const uint8_t *data, size_t length,
                                  size_t *maximum, size_t *observed);
 void coap_context_set_runtime_verify(coap_context_t *, coap_runtime_verify_t);
 void coap_context_set_runtime_replay(coap_context_t *, coap_runtime_replay_t);

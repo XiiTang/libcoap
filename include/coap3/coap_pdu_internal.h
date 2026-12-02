@@ -345,6 +345,7 @@ size_t coap_update_option(coap_pdu_t *pdu,
  */
 
 size_t coap_pdu_encode_header(coap_pdu_t *pdu, coap_proto_t proto);
+int coap_pdu_runtime_measure_size(coap_pdu_t *, coap_proto_t, size_t, size_t *);
 
 /**
  * Updates token in @p pdu with length @p len and @p data.
