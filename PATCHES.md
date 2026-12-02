@@ -533,3 +533,12 @@ and `supplied_oscore_inbound_reply_keeps_no_token_and_preserves_the_outbound_exc
 passed on Windows x64 with these source changes. They check drain and refusal
 with an independently admitted application PDU, plus answered, suppressed
 and unauthenticated inbound OSCORE requests with a live outbound exchange.
+
+The upstream v4.3.5b response callback receives native-decoded results after
+libcoap's Observe processing. Boundless's supplied control layer makes the
+Book's selected admission authoritative before continuation or registration.
+The supplied callback's accepted-head indication alone extends an OSCORE
+association as an observation. Keep upstream's normal response processing
+and ACK/Reset decisions for callers outside the supplied message layer.
+The Boundless CoAP transfer pipeline drives the preserved raw response code,
+stale Observe handling, Block2 tail failures and OSCORE association lifetime.
