@@ -143,6 +143,11 @@ struct coap_pdu_t {
                                  header (0 until header is encoded) */
   coap_address_t runtime_destination;
   uint8_t runtime_application;
+  uint8_t runtime_preview_tag;
+  uint32_t runtime_next_tag;
+#if COAP_OSCORE_SUPPORT
+  struct coap_oscore_send_layout_t *runtime_oscore_layout;
+#endif
   uint8_t runtime_protected;
   uint8_t runtime_observe_ordered;
   uint8_t runtime_echo_final;

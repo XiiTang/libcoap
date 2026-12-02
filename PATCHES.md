@@ -542,3 +542,18 @@ association as an observation. Keep upstream's normal response processing
 and ACK/Reset decisions for callers outside the supplied message layer.
 The Boundless CoAP transfer pipeline drives the preserved raw response code,
 stale Observe handling, Block2 tail failures and OSCORE association lifetime.
+
+### Measured supplied application requests
+
+Upstream v4.3.5b chooses its initial Block1 allowance with a reserve for
+possible Echo and security overhead. Its OSCORE encoder takes the sender
+nonce before discovering the complete encoded frame. Keep those decisions
+in the ordinary libcoap client and server. The supplied client first stages
+the final options, previews its optional tag and measures the actual
+transport PDU. The protected path uses the encoder's same inner and outer
+partition, Partial IV encoder, AEAD tag and frame header. It retains the
+selected layout through the one dispatch and validates its sequence before
+taking the nonce. Failed sizing owns neither an association nor a tag
+advance. The original send and nonce persistence paths still own failures
+after selection. Boundless selects a fitting whole request or first block
+before enrolling it in the CoAP Book.

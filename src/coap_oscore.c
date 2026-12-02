@@ -307,6 +307,200 @@ coap_oscore_new_pdu_encrypted(coap_session_t *session,
   return ret_pdu;
 }
 
+/* The native encoder and its supplied-client sizing checkpoint use this
+ * same option partition and encoder. Both PDUs are owned by the caller. */
+static int
+oscore_split_pdu(const coap_pdu_t *pdu, int coap_request,
+                 coap_pdu_t *osc_pdu, coap_pdu_t **plain, uint32_t *observe) {
+  coap_pdu_t *plain_pdu;
+  coap_bin_const_t pdu_token = coap_pdu_get_token(pdu);
+  coap_opt_iterator_t opt_iter;
+  coap_opt_t *option;
+  uint8_t pdu_code = pdu->code;
+  size_t length;
+  const uint8_t *data;
+
+  /*
+   * RFC8613 8.1/8.3 Step 2(b) (5.3).
+   *
+   * Set up temp plaintext pdu, the data including token, options and
+   * optional payload will get encrypted as COSE ciphertext.
+   */
+  *plain = plain_pdu = coap_pdu_init(pdu->type,
+                            pdu->code,
+                            pdu->mid,
+                            pdu->used_size + 1 /* pseudo-token with actual code */);
+  if (plain_pdu == NULL)
+    return 0;
+
+  if (!coap_add_token(osc_pdu, pdu_token.length, pdu_token.s))
+    return 0;
+
+  /* First byte of plain is real CoAP code.  Pretend it is token */
+  if (!coap_add_token(plain_pdu, 1, &pdu_code))
+    return 0;
+
+  /* Copy across the Outer/Inner Options to respective PDUs */
+  coap_option_iterator_init(pdu, &opt_iter, COAP_OPT_ALL);
+  while ((option = coap_option_next(&opt_iter))) {
+    switch (opt_iter.number) {
+    case COAP_OPTION_URI_HOST:
+    case COAP_OPTION_URI_PORT:
+    case COAP_OPTION_PROXY_SCHEME:
+    case COAP_OPTION_HOP_LIMIT:
+      /* Outer only */
+      if (!coap_insert_option(osc_pdu,
+                              opt_iter.number,
+                              coap_opt_length(option),
+                              coap_opt_value(option)))
+        return 0;
+      break;
+    case COAP_OPTION_OBSERVE:
+      /* Make as Outer option as-is */
+      if (!coap_insert_option(osc_pdu,
+                              opt_iter.number,
+                              coap_opt_length(option),
+                              coap_opt_value(option)))
+        return 0;
+      if (coap_request) {
+        /* Make as Inner option (unchanged) */
+        if (!coap_insert_option(plain_pdu,
+                                opt_iter.number,
+                                coap_opt_length(option),
+                                coap_opt_value(option)))
+          return 0;
+        osc_pdu->code = COAP_REQUEST_CODE_FETCH;
+      } else {
+        /* Make as Inner option but empty */
+        if (!coap_insert_option(plain_pdu, opt_iter.number, 0, NULL))
+          return 0;
+        osc_pdu->code = COAP_RESPONSE_CODE(205);
+      }
+      *observe = coap_decode_var_bytes(coap_opt_value(option),
+                                      coap_opt_length(option));
+      break;
+    case COAP_OPTION_PROXY_URI:
+      /*
+       * Should have already been caught by doing
+       * coap_rebuild_pdu_for_proxy() before calling
+       * coap_oscore_new_pdu_encrypted_lkd()
+       */
+      assert(0);
+      break;
+    default:
+      /* Make as Inner option */
+      if (!coap_insert_option(plain_pdu,
+                              opt_iter.number,
+                              coap_opt_length(option),
+                              coap_opt_value(option)))
+        return 0;
+      break;
+    }
+  }
+  /* Add in data to plain */
+  if (coap_get_data(pdu, &length, &data)) {
+    if (!coap_add_data(plain_pdu, length, data))
+      return 0;
+  }
+  return 1;
+}
+
+static void
+oscore_sender_partial_iv(cose_encrypt0_t *cose, uint64_t sequence) {
+  uint8_t bytes[8];
+  coap_bin_const_t iv;
+  iv.length = coap_encode_var_safe8(bytes, sizeof(bytes), sequence);
+  if (sequence == 0) {
+    bytes[0] = 0;
+    iv.length = 1;
+  }
+  iv.s = bytes;
+  cose_encrypt0_set_partial_iv(cose, &iv);
+}
+
+/* The supplied initial request keeps its actual split until native takes
+ * ownership. No candidate advances the sender sequence during preparation. */
+struct coap_oscore_send_layout_t {
+  coap_pdu_t *outer;
+  coap_pdu_t *plain;
+  uint64_t sequence;
+  uint32_t observe;
+};
+
+void
+coap_oscore_free_send_layout(struct coap_oscore_send_layout_t *layout) {
+  if (!layout)
+    return;
+  coap_delete_pdu_lkd(layout->outer);
+  coap_delete_pdu_lkd(layout->plain);
+  coap_free_type(COAP_OSCORE_BUF, layout);
+}
+
+/* 1 means fit, 0 means a measured refusal, -1 means a native refusal. */
+int
+coap_oscore_prepare_send_layout(coap_session_t *session, coap_pdu_t *pdu,
+                                size_t maximum, size_t *limit, size_t *observed) {
+  struct coap_oscore_send_layout_t *layout;
+  const oscore_ctx_t *context;
+  cose_encrypt0_t cose[1];
+  uint8_t option[48];
+  size_t option_length;
+  coap_opt_iterator_t iter;
+  int result = -1;
+
+  if (!session->recipient_ctx || !COAP_PDU_IS_REQUEST(pdu) ||
+      coap_check_option(pdu, COAP_OPTION_OSCORE, &iter))
+    return -1;
+  context = session->recipient_ctx->osc_ctx;
+  if (context->mode != OSCORE_MODE_SINGLE)
+    return -1;
+
+  layout = coap_malloc_type(COAP_OSCORE_BUF, sizeof(*layout));
+  if (!layout)
+    return -1;
+  memset(layout, 0, sizeof(*layout));
+  layout->sequence = context->sender_context->seq;
+  layout->outer = coap_pdu_init(pdu->type, COAP_REQUEST_CODE_POST, pdu->mid, 0);
+  if (!layout->outer ||
+      !oscore_split_pdu(pdu, 1, layout->outer, &layout->plain, &layout->observe))
+    goto done;
+
+  /* The configured AES-CCM-16 modes use a two-byte plaintext length. */
+  if (layout->plain->used_size > UINT16_MAX) {
+    *limit = UINT16_MAX;
+    *observed = layout->plain->used_size;
+    result = 0;
+    goto done;
+  }
+
+  cose_encrypt0_init(cose);
+  cose_encrypt0_set_alg(cose, context->aead_alg);
+  oscore_sender_partial_iv(cose, layout->sequence);
+  cose_encrypt0_set_kid_context(cose, context->id_context);
+  cose_encrypt0_set_key_id(cose, context->sender_context->sender_id);
+  option_length = oscore_encode_option_value(
+      option, sizeof(option), cose, 0, session->b_2_step != COAP_OSCORE_B_2_NONE);
+  if (!coap_insert_option(layout->outer, COAP_OPTION_OSCORE, option_length, option) ||
+      !coap_add_data_after(layout->outer, layout->plain->used_size + AES_CCM_TAG) ||
+      !coap_pdu_encode_header(layout->outer, session->proto))
+    goto done;
+
+  *limit = maximum;
+  *observed = layout->outer->used_size;
+  if (COAP_PROTO_RELIABLE(session->proto))
+    *observed += layout->outer->hdr_size;
+  if (*observed > maximum) {
+    result = 0;
+    goto done;
+  }
+  pdu->runtime_oscore_layout = layout;
+  return 1;
+
+done:
+  coap_oscore_free_send_layout(layout);
+  return result;
+}
+
 /*
  * Take current PDU, create a new one approriately separated as per RFC8613
  * and then encrypt / integrity check the OSCORE data
@@ -321,12 +515,10 @@ encrypt_pdu(coap_session_t *session,
   coap_pdu_code_t code =
       coap_request ? COAP_REQUEST_CODE_POST : COAP_RESPONSE_CODE(204);
   coap_pdu_t *osc_pdu;
+  struct coap_oscore_send_layout_t *layout = pdu->runtime_oscore_layout;
   coap_pdu_t *plain_pdu = NULL;
   coap_bin_const_t pdu_token;
   coap_opt_iterator_t opt_iter;
-  coap_opt_t *option;
-  uint8_t pdu_code = pdu->code;
-  size_t length;
   const uint8_t *data;
   uint8_t *ciphertext_buffer = NULL;
   size_t ciphertext_len = 0;
@@ -338,7 +530,6 @@ encrypt_pdu(coap_session_t *session,
   oscore_ctx_t *osc_ctx;
   cose_encrypt0_t cose[1];
   uint8_t group_flag = 0;
-  int show_pdu = 0;
   int doing_observe = 0;
   uint32_t observe_value = 0;
   oscore_association_t *association = NULL;
@@ -357,12 +548,25 @@ encrypt_pdu(coap_session_t *session,
 
   coap_log_debug("PDU to encrypt\n");
   coap_show_pdu(COAP_LOG_DEBUG, pdu);
-  osc_pdu = coap_pdu_init(pdu->type == COAP_MESSAGE_NON &&
+  if (layout) {
+    /* The caller prepared and dispatched without another native turn. */
+    if (!coap_request || kid_context || !session->recipient_ctx ||
+        session->recipient_ctx->osc_ctx->sender_context->seq != layout->sequence)
+      return NULL;
+    osc_pdu = layout->outer;
+    layout->outer = NULL;
+    osc_pdu->mid = pdu->mid;
+    osc_pdu->type = (pdu->type == COAP_MESSAGE_NON &&
+                     session->b_2_step != COAP_OSCORE_B_2_NONE)
+        ? COAP_MESSAGE_CON : pdu->type;
+  } else {
+    osc_pdu = coap_pdu_init(pdu->type == COAP_MESSAGE_NON &&
                           session->b_2_step != COAP_OSCORE_B_2_NONE ?
                           COAP_MESSAGE_CON : pdu->type,
                           code,
                           pdu->mid,
                           pdu->used_size + coap_oscore_overhead(session, pdu));
+  }
   if (osc_pdu == NULL)
     return NULL;
 
@@ -399,20 +603,7 @@ encrypt_pdu(coap_session_t *session,
 
   if (coap_request || doing_observe ||
       send_partial_iv == OSCORE_SEND_PARTIAL_IV) {
-    uint8_t partial_iv_buffer[8];
-    size_t partial_iv_len;
-    coap_bin_const_t partial_iv;
-    partial_iv_len = coap_encode_var_safe8(partial_iv_buffer,
-                                           sizeof(partial_iv_buffer),
-                                           snd_ctx->seq);
-    if (snd_ctx->seq == 0) {
-      /* Need to special case */
-      partial_iv_buffer[0] = '\000';
-      partial_iv_len = 1;
-    }
-    partial_iv.s = partial_iv_buffer;
-    partial_iv.length = partial_iv_len;
-    cose_encrypt0_set_partial_iv(cose, &partial_iv);
+    oscore_sender_partial_iv(cose, snd_ctx->seq);
   }
 
   if (coap_request)
@@ -533,89 +724,15 @@ encrypt_pdu(coap_session_t *session,
     cose_encrypt0_set_aad(cose, &aad);
   }
 
-  /*
-   * RFC8613 8.1/8.3 Step 2(b) (5.3).
-   *
-   * Set up temp plaintext pdu, the data including token, options and
-   * optional payload will get encrypted as COSE ciphertext.
-   */
-  plain_pdu = coap_pdu_init(pdu->type,
-                            pdu->code,
-                            pdu->mid,
-                            pdu->used_size + 1 /* pseudo-token with actual code */);
-  if (plain_pdu == NULL)
+  if (layout) {
+    plain_pdu = layout->plain;
+    layout->plain = NULL;
+    observe_value = layout->observe;
+  } else if (!oscore_split_pdu(pdu, coap_request, osc_pdu, &plain_pdu,
+                               &observe_value)) {
     goto error;
-
-  coap_add_token(osc_pdu, pdu_token.length, pdu_token.s);
-
-  /* First byte of plain is real CoAP code.  Pretend it is token */
-  coap_add_token(plain_pdu, 1, &pdu_code);
-
-  /* Copy across the Outer/Inner Options to respective PDUs */
-  coap_option_iterator_init(pdu, &opt_iter, COAP_OPT_ALL);
-  while ((option = coap_option_next(&opt_iter))) {
-    switch (opt_iter.number) {
-    case COAP_OPTION_URI_HOST:
-    case COAP_OPTION_URI_PORT:
-    case COAP_OPTION_PROXY_SCHEME:
-    case COAP_OPTION_HOP_LIMIT:
-      /* Outer only */
-      if (!coap_insert_option(osc_pdu,
-                              opt_iter.number,
-                              coap_opt_length(option),
-                              coap_opt_value(option)))
-        goto error;
-      break;
-    case COAP_OPTION_OBSERVE:
-      /* Make as Outer option as-is */
-      if (!coap_insert_option(osc_pdu,
-                              opt_iter.number,
-                              coap_opt_length(option),
-                              coap_opt_value(option)))
-        goto error;
-      if (coap_request) {
-        /* Make as Inner option (unchanged) */
-        if (!coap_insert_option(plain_pdu,
-                                opt_iter.number,
-                                coap_opt_length(option),
-                                coap_opt_value(option)))
-          goto error;
-        osc_pdu->code = COAP_REQUEST_CODE_FETCH;
-      } else {
-        /* Make as Inner option but empty */
-        if (!coap_insert_option(plain_pdu, opt_iter.number, 0, NULL))
-          goto error;
-        osc_pdu->code = COAP_RESPONSE_CODE(205);
-      }
-      show_pdu = 1;
-      doing_observe = 1;
-      observe_value = coap_decode_var_bytes(coap_opt_value(option),
-                                            coap_opt_length(option));
-      break;
-    case COAP_OPTION_PROXY_URI:
-      /*
-       * Should have already been caught by doing
-       * coap_rebuild_pdu_for_proxy() before calling
-       * coap_oscore_new_pdu_encrypted_lkd()
-       */
-      assert(0);
-      break;
-    default:
-      /* Make as Inner option */
-      if (!coap_insert_option(plain_pdu,
-                              opt_iter.number,
-                              coap_opt_length(option),
-                              coap_opt_value(option)))
-        goto error;
-      break;
-    }
   }
-  /* Add in data to plain */
-  if (coap_get_data(pdu, &length, &data)) {
-    if (!coap_add_data(plain_pdu, length, data))
-      goto error;
-  }
-  if (show_pdu) {
+  if (doing_observe) {
     coap_log_oscore("OSCORE payload\n");
     coap_show_pdu(COAP_LOG_OSCORE, plain_pdu);
   }
@@ -648,16 +765,18 @@ encrypt_pdu(coap_session_t *session,
   }
   assert(ciphertext_len < OSCORE_CRYPTO_BUFFER_SIZE);
 
-  /* Add in OSCORE option (previously computed) */
-  if (!coap_insert_option(osc_pdu,
-                          COAP_OPTION_OSCORE,
-                          oscore_option_len,
-                          oscore_option))
-    goto error;
-
-  /* Add now encrypted payload */
-  if (!coap_add_data(osc_pdu, ciphertext_len, ciphertext_buffer))
-    goto error;
+  if (layout) {
+    /* Size and ciphertext share the same prepared payload extent. */
+    if (ciphertext_len != plain_pdu->used_size + AES_CCM_TAG)
+      goto error;
+    memcpy(osc_pdu->token + (osc_pdu->data - osc_pdu->token),
+           ciphertext_buffer, ciphertext_len);
+  } else {
+    /* Add in OSCORE option (previously computed) and encrypted payload. */
+    if (!coap_insert_option(osc_pdu, COAP_OPTION_OSCORE, oscore_option_len, oscore_option) ||
+        !coap_add_data(osc_pdu, ciphertext_len, ciphertext_buffer))
+      goto error;
+  }
 
   coap_free_type(COAP_OSCORE_BUF, ciphertext_buffer);
   ciphertext_buffer = NULL;

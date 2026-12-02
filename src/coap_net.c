@@ -1408,6 +1408,56 @@ coap_check_send_need_lg_crcv(coap_session_t *session, coap_pdu_t *pdu) {
 }
 #endif /* COAP_CLIENT_SUPPORT */
 
+static int
+coap_runtime_measure_lkd(coap_session_t *session, coap_pdu_t *pdu,
+                         const coap_runtime_capacity_t *capacity,
+                         size_t *maximum, size_t *observed) {
+  *maximum = capacity->reliable ? capacity->message_maximum : capacity->pdu_maximum;
+#if COAP_OSCORE_SUPPORT
+  if (session->oscore_encryption)
+    return coap_oscore_prepare_send_layout(session, pdu, *maximum, maximum, observed);
+#endif
+  if (!coap_pdu_encode_header(pdu, session->proto))
+    return -1;
+  *observed = pdu->used_size + (capacity->reliable ? pdu->hdr_size : 0);
+  return *observed <= *maximum;
+}
+
+int
+coap_session_runtime_measure(coap_session_t *session, coap_pdu_t *pdu, int tag,
+                             size_t *maximum, size_t *observed) {
+  coap_runtime_capacity_t capacity;
+  coap_opt_iterator_t opt_iter;
+  uint8_t encoded[4];
+  size_t tag_length;
+  int measured = -1;
+
+  coap_lock_lock(session->context, return -1);
+  if (!COAP_PDU_IS_REQUEST(pdu) || !coap_session_runtime_capacity(session, &capacity))
+    goto done;
+  if (tag && (tag == 2 || pdu->code != COAP_REQUEST_CODE_DELETE) &&
+      !coap_check_option(pdu, COAP_OPTION_RTAG, &opt_iter)) {
+    pdu->runtime_next_tag = session->tx_rtag + 1;
+    tag_length = coap_encode_var_safe(encoded, sizeof(encoded), pdu->runtime_next_tag);
+    if (!coap_insert_option(pdu, COAP_OPTION_RTAG, tag_length, encoded))
+      goto done;
+    pdu->runtime_preview_tag = 1;
+  }
+  measured = coap_runtime_measure_lkd(session, pdu, &capacity, maximum, observed);
+  if (measured == 0 && pdu->runtime_preview_tag) {
+    /* Request-Tag is optional when there is no room to insert it. */
+    if (!coap_remove_option(pdu, COAP_OPTION_RTAG)) {
+      measured = -1;
+      goto done;
+    }
+    pdu->runtime_preview_tag = 0;
+    measured = coap_runtime_measure_lkd(session, pdu, &capacity, maximum, observed);
+  }
+done:
+  coap_lock_unlock(session->context);
+  return measured;
+}
+
 COAP_API coap_mid_t
 coap_send(coap_session_t *session, coap_pdu_t *pdu) {
   coap_mid_t mid;
@@ -1436,6 +1486,12 @@ coap_send_lkd(coap_session_t *session, coap_pdu_t *pdu) {
 
   if (pdu->runtime_application)
     session->runtime_oversize = 0;
+  if (pdu->runtime_preview_tag) {
+    if (pdu->runtime_next_tag != session->tx_rtag + 1)
+      goto error;
+    session->tx_rtag = pdu->runtime_next_tag;
+    pdu->runtime_preview_tag = 0;
+  }
 
   /* Check validity of sending code */
   if (!coap_check_code_class(session, pdu)) {

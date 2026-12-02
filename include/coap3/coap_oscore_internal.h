@@ -102,6 +102,11 @@ COAP_API coap_pdu_t *coap_oscore_new_pdu_encrypted(coap_session_t *session,
  *
  * @return The OSCORE encrypted version of @p pdu, or @c NULL on error.
  */
+struct coap_oscore_send_layout_t;
+void coap_oscore_free_send_layout(struct coap_oscore_send_layout_t *);
+int coap_oscore_prepare_send_layout(coap_session_t *, coap_pdu_t *, size_t,
+                                    size_t *, size_t *);
+
 coap_pdu_t *coap_oscore_new_pdu_encrypted_lkd(coap_session_t *session,
                                               coap_pdu_t *pdu,
                                               coap_bin_const_t *kid_context,

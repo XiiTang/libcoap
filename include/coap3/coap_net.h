@@ -132,6 +132,11 @@ size_t coap_session_runtime_oversize(const coap_session_t *);
  * Upload setup calls this before saving its template and sets upload to 1. */
 int coap_session_runtime_tag(coap_session_t *, coap_pdu_t *, int upload);
 int coap_pdu_insert_runtime_echo(coap_pdu_t *, const uint8_t *, size_t);
+/* Measure one complete supplied request against its selected transmit route.
+ * tag is 0 (existing options), 1 (initial) or 2 (Block1 start).
+ * Returns 1 if fit, 0 with measured facts if too large, -1 on native failure. */
+int coap_session_runtime_measure(coap_session_t *, coap_pdu_t *, int tag,
+                                 size_t *maximum, size_t *observed);
 void coap_context_set_runtime_verify(coap_context_t *, coap_runtime_verify_t);
 void coap_context_set_runtime_replay(coap_context_t *, coap_runtime_replay_t);
 int coap_context_restore_runtime_replay(coap_context_t *, const uint8_t *, size_t,
