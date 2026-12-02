@@ -3921,11 +3921,8 @@ coap_runtime_select_response(coap_session_t *session, coap_pdu_t *pdu,
     coap_send_ack_lkd(session, pdu);
   else if (admission == COAP_RUNTIME_RESPONSE_RESET && pdu->type == COAP_MESSAGE_CON)
     coap_send_rst_lkd(session, pdu);
-  else if (admission == COAP_RUNTIME_RESPONSE_BAD_BLOCK_LENGTH) {
-    pdu->code = COAP_RESPONSE_CODE(402);
-    coap_remove_option(pdu, COAP_OPTION_OBSERVE);
-    return 1;
-  }
+  if (admission == COAP_RUNTIME_RESPONSE_ACCEPT_OBSERVE)
+    return 2;
   return admission == COAP_RUNTIME_RESPONSE_ACCEPT;
 }
 

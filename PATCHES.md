@@ -8,6 +8,14 @@ Preserve the runtime_replay OSCORE authentication-before-removal sequence.
 Do not import newer queue, address or locking changes. Native PDU reset and
 sendqueue token regressions pass with the complete CUnit suite on macOS arm64.
 
+## Controlled response association selection
+
+Keep the original response code and options in message-layer mode.
+The application selects whether an admitted response confirms Observe.
+Use that selection when retaining the affected protected association and
+advancing its full Partial IV order. Upstream block mode uses its own
+Observe option and association rules.
+
 ## Streamed bodies that cannot complete (2026-10-03)
 
 When blocks go to the application as they arrive (no single-body assembly),

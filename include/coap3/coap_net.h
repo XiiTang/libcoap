@@ -82,10 +82,10 @@ typedef enum coap_runtime_response_admission_t {
   COAP_RUNTIME_RESPONSE_ACK,
   COAP_RUNTIME_RESPONSE_RESET,
   COAP_RUNTIME_RESPONSE_ACCEPT,
-  COAP_RUNTIME_RESPONSE_BAD_BLOCK_LENGTH
+  COAP_RUNTIME_RESPONSE_ACCEPT_OBSERVE
 } coap_runtime_response_admission_t;
 /* Application response selection before queue or OSCORE association changes.
- * A short first block is admitted with the native block-mode error code. */
+ * ACCEPT_OBSERVE identifies an admitted Observe notification or registration. */
 typedef coap_runtime_response_admission_t (*coap_runtime_admit_response_t)(
     coap_session_t *, const coap_pdu_t *, int protected_message);
 void coap_context_set_runtime_admit_response(coap_context_t *,

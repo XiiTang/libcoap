@@ -1646,7 +1646,8 @@ coap_oscore_decrypt_pdu(coap_session_t *session,
       break;
     }
   }
-  if (!matched && !coap_request && !doing_resp_observe) {
+  if (!session->context->runtime_message_layer &&
+      !matched && !coap_request && !doing_resp_observe) {
     if (association) {
       association->is_observe = 0;
     }
@@ -1742,8 +1743,11 @@ coap_oscore_decrypt_pdu(coap_session_t *session,
     if (association->runtime_observe_confirmed &&
         (!got_resp_piv || sequence <= association->runtime_observe_sequence))
       goto error;
-    if (!coap_runtime_select_response(session, decrypt_pdu, 1))
+    int admitted = coap_runtime_select_response(session, decrypt_pdu, 1);
+    if (!admitted)
       goto error_no_ack;
+    if (session->context->runtime_message_layer)
+      doing_resp_observe = admitted == 2;
 
 #if COAP_CLIENT_SUPPORT
     if ((session->block_mode & COAP_BLOCK_USE_LIBCOAP) &&
