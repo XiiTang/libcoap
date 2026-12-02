@@ -558,3 +558,9 @@ taking the nonce. Failed sizing owns neither an association nor a tag
 advance. The original send and nonce persistence paths still own failures
 after selection. Boundless selects a fitting whole request or first block
 before enrolling it in the CoAP Book.
+
+Boundless `5e860b0c6d51` passed all 193 CoAP module tests on Windows x86-64
+with libcoap `e2624674e429` and binding `07f775bcee3d`. On macOS arm64 the
+same implementation passed the independent protected Observe, Echo and
+classic upload cases. The peer runner's source check reported a generated
+declaration update during the run. The protocol tests reported zero failures.
