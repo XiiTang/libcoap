@@ -1095,6 +1095,23 @@ fail:
  ** initialization
  ************************************************************************/
 
+/* An empty OSCORE option is legal and ends the decode without reading a
+ * value. The option here ends a heap buffer exactly, so reading its first
+ * value byte would read past the allocation (detected under ASan). */
+static void
+t_oscore_empty_option_reads_no_value(void) {
+  cose_encrypt0_t cose;
+  uint8_t *pdu = malloc(4);
+
+  FailIf_CU_ASSERT_PTR_NOT_NULL(pdu);
+  memset(pdu, 0, 4);
+  memset(&cose, 0, sizeof(cose));
+  CU_ASSERT(oscore_decode_option_value(pdu + 4, 0, &cose) == 1);
+  CU_ASSERT(cose.oscore_option.length == 0);
+fail:
+  free(pdu);
+}
+
 static int
 t_oscore_tests_create(void) {
   ctx = coap_new_context(NULL);
@@ -1129,6 +1146,7 @@ t_init_oscore_tests(void) {
 
   if (coap_oscore_is_supported()) {
     OSCORE_TEST(t_oscore_context_presence);
+    OSCORE_TEST(t_oscore_empty_option_reads_no_value);
     OSCORE_TEST(t_oscore_c_1_1);
     OSCORE_TEST(t_oscore_c_1_2);
     OSCORE_TEST(t_oscore_c_2_1);
