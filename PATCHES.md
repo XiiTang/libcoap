@@ -8,6 +8,29 @@ Preserve the runtime_replay OSCORE authentication-before-removal sequence.
 Do not import newer queue, address or locking changes. Native PDU reset and
 sendqueue token regressions pass with the complete CUnit suite on macOS arm64.
 
+## Upstream fixes carried until the next release
+
+Both are merged on upstream `develop` after v4.3.5b and not released; they
+retire at the #852 rebase.
+
+- Upstream commit 51a156f7 ("OSCORE: Don't read the option value before the
+  length check"): `oscore_decode_option_value` read the first value byte of
+  an empty, legal OSCORE option. `t_oscore_empty_option_reads_no_value`
+  decodes an empty option ending an exactly sized heap buffer. The same
+  decode, built with AddressSanitizer outside CUnit, reports a heap buffer
+  overflow read without the fix and passes with it. Boundless reaches the
+  decoder through every OSCORE-protected CoAP response, whose OSCORE option
+  is empty unless it carries a Partial IV; the `protocols::coap`
+  `independent_oscore_*` peer tests carry such responses to their operations.
+- Upstream commit fcba0740 ("coap_option.c: Reject option delta > 65535"):
+  an option delta that wrapped when narrowed could pass `next_option_safe`
+  and reach dispatch. Such a PDU is now refused as malformed. Upstream's
+  parse option #15-#17 tests cover the parser. In Boundless a UDP or DTLS
+  datagram with such a delta is a dropped `malformed` connection event that
+  completes no request (`src/protocols/coap/runtime.rs`,
+  `an_option_delta_past_65535_is_a_dropped_malformed_datagram`); reliable
+  transports discard it before dispatch.
+
 ## Controlled response association selection
 
 Keep the original response code and options in message-layer mode.
