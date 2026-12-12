@@ -528,6 +528,11 @@ send. Delayed output owns the ciphertext. Equal outbound tokens keep their
 own associations. The ordinary server continues to keep exchange state in
 its existing owner.
 
+The four RFC 8613 decryption calls in `tests/test_oscore.c` pass NULL for
+the optional inbound association output added in 2117bd7e. These CUnit
+vectors exercise ordinary decryption and leave the association with the
+session. The supplied client tests below exercise detached custody.
+
 The binding's `supplied_control_backlog_drains_at_its_limit_and_refuses_the_next_pdu`
 and `supplied_oscore_inbound_reply_keeps_no_token_and_preserves_the_outbound_exchange`
 passed on Windows x64 with these source changes. They check drain and refusal
