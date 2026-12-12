@@ -144,11 +144,8 @@ typedef enum coap_response_t {
   COAP_RESPONSE_FAIL, /**< Response not liked - send CoAP RST packet */
   COAP_RESPONSE_OK,   /**< Response is fine */
   /**
-   * Boundless fork: the response is fine, but its streamed body is let go.
-   * Nothing more is requested for that body, as when libcoap itself cannot
-   * complete it, without reporting COAP_NACK_BODY_INCOMPLETE; an observation
-   * goes on with its next notification. Anywhere else it is
-   * COAP_RESPONSE_OK.
+   * In runtime message mode acknowledge the response without asking the
+   * application for a continuation. Otherwise treat it as COAP_RESPONSE_OK.
    */
   COAP_RESPONSE_ABANDON
 } coap_response_t;
