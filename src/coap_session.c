@@ -647,8 +647,9 @@ coap_session_runtime_capacity(coap_session_t *session,
 #if COAP_OSCORE_SUPPORT
   capacity->security_overhead = coap_oscore_overhead(session, NULL);
 #endif /* COAP_OSCORE_SUPPORT */
-  capacity->bert = COAP_PROTO_RELIABLE(session->proto) &&
-                   session->csm_bert_rem_support && session->csm_bert_loc_support;
+  capacity->receive_bert = COAP_PROTO_RELIABLE(session->proto) &&
+                           session->csm_bert_loc_support;
+  capacity->bert = capacity->receive_bert && session->csm_bert_rem_support;
 #if COAP_OSCORE_SUPPORT
   capacity->needs_first_response = session->oscore_encryption &&
       session->recipient_ctx && session->recipient_ctx->initial_state == 1;

@@ -97,6 +97,7 @@ typedef struct coap_runtime_capacity_t {
   size_t security_overhead;
   uint8_t reliable;
   uint8_t bert;
+  uint8_t receive_bert;
   uint8_t needs_first_response;
 } coap_runtime_capacity_t;
 /* Set application destination on the PDU, including while queued. */

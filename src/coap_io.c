@@ -1507,11 +1507,18 @@ release_1:
         s->csm_tx = now;
         s_timeout = (ctx->csm_timeout_ms * COAP_TICKS_PER_SECOND) / 1000;
       } else if (s->csm_tx + (ctx->csm_timeout_ms * COAP_TICKS_PER_SECOND) / 1000 <= now) {
-        /* The application-owned sender does not call the blocking
-         * coap_client_delay_first() helper. Use its CSM fallback here. */
         if (ctx->runtime_message_layer) {
-          s->csm_not_seen = 1;
-          coap_session_connected(s);
+          /* RFC 8323 section 3.3. A missing CSM ends setup even if the
+           * transport cannot take the Abort before disconnect. */
+          coap_pdu_t *abort_pdu = coap_pdu_init(COAP_MESSAGE_CON,
+                                                COAP_SIGNALING_CODE_ABORT, 0, 1);
+          if (abort_pdu) {
+            abort_pdu->session = s;
+            if (coap_pdu_encode_header(abort_pdu, s->proto))
+              coap_session_send_pdu(s, abort_pdu);
+            coap_delete_pdu_lkd(abort_pdu);
+          }
+          coap_session_disconnected_lkd(s, COAP_NACK_NOT_DELIVERABLE);
         }
         s_timeout = 0;
       } else {

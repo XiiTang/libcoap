@@ -126,21 +126,20 @@ assertions. The controlled-binding regressions
 blockwise token restoration through supplied I/O.
 
 
-## Restore native CSM fallback for supplied I/O (F8)
+## Controlled session setup and receive capacity
 
-Restore upstream 851533c3 `src/coap_net.c:1263-1270` verbatim at the
-coap_client_delay_first timeout checkpoint: mark csm_not_seen and connect
-with the native defaults. The supplied-I/O patch had added a disconnect /
-NOT_DELIVERABLE branch here without a recorded requirement; it is removed.
-The supplied read/write hooks and their allocation bounds remain required,
-but they do not require a different CSM timeout policy. No new timer or
-fallback mechanism is introduced.
-`t_supplied_csm_timeout_keeps_native_fallback` sends a real pre-CSM request
-through supplied I/O with extended-token negotiation, withholds the peer CSM,
-and checks the established state plus csm_not_seen after the native timeout.
+Upstream 851533c3 clears the expired timer in coap_io.c and allows the
+blocking helper to establish with defaults. The controlled client uses
+the I/O timer alone. Establishing there allowed CoAP connect to succeed
+without the peer CSM. On expiry attempt Abort, then disconnect so the
+open fails under RFC 8323 section 3.3. Keep the native timer, ordinary
+helper, and earlier caller cancellation. The binding's silent-peer test
+drives this timer through message-layer polling.
 
-On macOS arm64 with OpenSSL 3, the CMake/CUnit testdriver passes all 180 tests
-(1,440 assertions), including the supplied-I/O CSM-timeout regression.
+The controlled capacity snapshot exposes the locally advertised BERT
+support independently. Boundless select_transfer uses it to admit a final
+BERT reply even when the peer can receive only 32 bytes. The transmit
+decision still uses both CSMs.
 
 ## Received reliable ending messages (W5-D7 remainder)
 
@@ -415,8 +414,8 @@ The regular controlled client uses libcoap's block mode. That mode can
 synthesize Block2 fetches itself and constructs a large receive record
 after an Empty ACK, even when the application should own the entire
 transfer. An opted-in supplied client keeps only the native message
-exchange. It uses a non-pumping capacity snapshot and performs the
-original CSM fallback from the I/O timer. CSM options accumulate in
+exchange. It uses a non-pumping capacity snapshot and ends setup on
+missing CSM at the I/O timer. CSM options accumulate in
 either order, including the peer maximum before the blockwise bit. The
 owner can use native optional Request-Tag insertion, preserving the two
 pinned insertion sites and the wrapping, minimal-width counter.
