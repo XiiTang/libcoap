@@ -39,6 +39,11 @@ coap_context_set_runtime_message_layer(coap_context_t *ctx) {
 }
 
 void
+coap_context_set_runtime_outer(coap_context_t *ctx, coap_runtime_outer_t outer) {
+  ctx->runtime_outer = outer;
+}
+
+void
 coap_context_set_runtime_admit_response(coap_context_t *ctx,
                                         coap_runtime_admit_response_t admit) {
   ctx->runtime_admit_response = admit;

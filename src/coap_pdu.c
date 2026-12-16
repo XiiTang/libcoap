@@ -58,6 +58,7 @@ coap_pdu_clear(coap_pdu_t *pdu, size_t size) {
   pdu->runtime_oscore_layout = NULL;
 #endif
   pdu->runtime_protected = 0;
+  pdu->runtime_outer_type = 0;
   pdu->runtime_observe_ordered = 0;
   pdu->runtime_echo_final = 0;
   pdu->runtime_echo_app_token = NULL;
@@ -352,6 +353,12 @@ coap_pdu_resize(coap_pdu_t *pdu, size_t new_size) {
 size_t
 coap_pdu_runtime_used_size(const coap_pdu_t *pdu) {
   return pdu->used_size;
+}
+
+coap_pdu_type_t
+coap_pdu_runtime_type(const coap_pdu_t *pdu) {
+  return pdu->runtime_outer_type ?
+         (coap_pdu_type_t)(pdu->runtime_outer_type - 1) : pdu->type;
 }
 
 int

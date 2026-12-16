@@ -883,6 +883,13 @@ encrypt_pdu(coap_session_t *session,
     }
     session->done_b_1_2 = 1;
   }
+  if (coap_request && pdu->runtime_application && session->context->runtime_outer) {
+    int accepted;
+    coap_lock_callback_ret(accepted, session->context,
+                           session->context->runtime_outer(session, osc_pdu, NULL));
+    if (!accepted)
+      goto error;
+  }
   return osc_pdu;
 
 error:
@@ -1872,6 +1879,7 @@ coap_oscore_decrypt_pdu(coap_session_t *session,
     if (association->runtime_observe_confirmed &&
         (!got_resp_piv || sequence <= association->runtime_observe_sequence))
       goto error;
+    decrypt_pdu->runtime_outer_type = pdu->runtime_outer_type;
     int admitted = coap_runtime_select_response(session, decrypt_pdu, 1);
     if (!admitted)
       goto error_no_ack;

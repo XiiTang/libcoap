@@ -4401,6 +4401,42 @@ coap_dispatch(coap_context_t *context, coap_session_t *session,
     goto cleanup;
   }
 
+#if COAP_CLIENT_SUPPORT
+  if (context->runtime_outer && session->oscore_encryption &&
+      session->type == COAP_SESSION_TYPE_CLIENT && COAP_PDU_IS_RESPONSE(pdu) &&
+      coap_check_option(pdu, COAP_OPTION_BLOCK2, &opt_iter)) {
+    coap_pdu_t *next = NULL;
+    int accepted;
+
+    if (!coap_runtime_admit_input(session, pdu, &matched))
+      goto cleanup;
+    coap_lock_callback_ret_release(accepted, context,
+        context->runtime_outer(session, pdu, &next), return);
+    if (!accepted)
+      goto cleanup;
+    coap_cancel_all_messages(context, session, &pdu->actual_token);
+    if (runtime_datagram)
+      coap_send_ack_lkd(session, pdu);
+    if (next && COAP_PDU_IS_REQUEST(next)) {
+      coap_mid_t result;
+      next->mid = coap_new_message_id_lkd(session);
+      next->runtime_protected = 1;
+      result = coap_send_lkd(session, next);
+      if (context->runtime_continue_result)
+        coap_lock_callback(context,
+            context->runtime_continue_result(session, pdu, result, 1));
+    } else if (next) {
+      if (runtime_datagram) {
+        next->runtime_outer_type = next->type + 1;
+        next->type = COAP_MESSAGE_NON;
+      }
+      coap_dispatch(context, session, next);
+      coap_delete_pdu_lkd(next);
+    }
+    goto cleanup;
+  }
+#endif /* COAP_CLIENT_SUPPORT */
+
   if (coap_check_option(pdu, COAP_OPTION_OSCORE, &opt_iter) != NULL) {
     int decrypt = 1;
     int admit_inner = context->runtime_replay &&

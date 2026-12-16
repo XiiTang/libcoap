@@ -149,6 +149,7 @@ struct coap_pdu_t {
   struct coap_oscore_send_layout_t *runtime_oscore_layout;
 #endif
   uint8_t runtime_protected;
+  uint8_t runtime_outer_type; /* first fragment type + 1 after settlement */
   uint8_t runtime_observe_ordered;
   uint8_t runtime_echo_final;
   coap_bin_const_t *runtime_echo_app_token;

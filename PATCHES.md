@@ -568,3 +568,21 @@ with libcoap `e2624674e429` and binding `07f775bcee3d`. On macOS arm64 the
 same implementation passed the independent protected Observe, Echo and
 classic upload cases. The peer runner's source check reported a generated
 declaration update during the run. The protocol tests reported zero failures.
+
+## Outer Block2 on the controlled OSCORE client
+
+Upstream dispatch decrypts an OSCORE response immediately. A fragment
+cannot authenticate alone. Expose the protected request options at final
+encoding and supply outer blocks to the controlled client before decrypt.
+Boundless runtime/transfer/outer.rs retains the charged assembly and
+selects a clear fetch or a complete encrypted envelope. Native code checks
+ACK identity and settles accepted fragments. A fetch uses application
+output and its normal cancellation check without another nonce. Dispatch
+authenticates the replacement once under the original token, preserving
+the first type for the application without settling the ACK twice.
+Ordinary libcoap, transport timeouts and retry policy are unchanged.
+
+The supplied OSCORE exchange regression checks an empty clear fetch, one
+live association and authenticated delivery after a replacement block.
+The consumer exercises split ciphertext, inner block progress, corruption,
+cumulative overflow and cancellation before the fetch write.

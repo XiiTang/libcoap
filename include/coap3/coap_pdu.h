@@ -532,6 +532,7 @@ uint8_t *coap_add_data_after(coap_pdu_t *pdu, size_t len);
  */
 size_t coap_pdu_runtime_used_size(const coap_pdu_t *pdu);
 /* The admitted OSCORE Observe head has already been ordered by full Partial IV. */
+coap_pdu_type_t coap_pdu_runtime_type(const coap_pdu_t *pdu);
 int coap_pdu_runtime_observe_ordered(const coap_pdu_t *pdu);
 
 /**

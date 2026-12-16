@@ -57,6 +57,7 @@ struct coap_context_t {
   size_t runtime_maximum_pdu;
   uint8_t runtime_message_layer;
   coap_runtime_admit_response_t runtime_admit_response;
+  coap_runtime_outer_t runtime_outer;
   coap_runtime_preflight_t runtime_preflight;
   coap_runtime_application_write_t runtime_application_write;
   coap_runtime_continue_t runtime_continue;

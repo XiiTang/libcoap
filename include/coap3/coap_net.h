@@ -90,6 +90,12 @@ typedef coap_runtime_response_admission_t (*coap_runtime_admit_response_t)(
     coap_session_t *, const coap_pdu_t *, int protected_message);
 void coap_context_set_runtime_admit_response(coap_context_t *,
                                              coap_runtime_admit_response_t);
+/* Inspect the final protected request (next == NULL). For a Block2
+ * response return an outer fetch or a complete encrypted response.
+ * Native takes the returned PDU and settles the accepted fragment. */
+typedef int (*coap_runtime_outer_t)(coap_session_t *, const coap_pdu_t *,
+                                    coap_pdu_t **next);
+void coap_context_set_runtime_outer(coap_context_t *, coap_runtime_outer_t);
 typedef struct coap_runtime_capacity_t {
   size_t pdu_maximum;
   size_t initial_pdu_maximum;
