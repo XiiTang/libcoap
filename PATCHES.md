@@ -382,9 +382,10 @@ The test-only expiry hook runs the real native sweeps.
 Boundless's `independent_oscore_block1_echo_and_inner_option_format`
 checks the peer's exact reassembled upload and nonce-bound retry answer,
 and keeps a live Block2 body and observation usable after malformed options.
-`independent_oscore_echo_answers_when_snapshot_payload_copy_fails` injects
-the copy refusal on a live continuation and verifies its full payload at
-the peer, delivery of the peer's 4.01 and no retry on the wire.
+Boundless's `independent_oscore_echo_answers_when_the_retry_copy_cannot_fit`
+exhausts the Command memory budget while Rust prepares the Echo retry.
+It verifies delivery of the peer's 4.01 without a retry on the wire.
+This path does not exercise the native snapshot copy refusal.
 
 ## Controlled close notices hand off before native release (#795)
 
