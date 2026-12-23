@@ -4213,10 +4213,15 @@ handle_signaling(coap_context_t *context, coap_session_t *session,
     if (session->state == COAP_SESSION_STATE_CSM)
       coap_session_connected(session);
   } else if (pdu->code == COAP_SIGNALING_CODE_PING) {
-    coap_pdu_t *pong = coap_pdu_init(COAP_MESSAGE_CON, COAP_SIGNALING_CODE_PONG, 0, 1);
+    coap_pdu_t *pong = coap_pdu_init(COAP_MESSAGE_CON, COAP_SIGNALING_CODE_PONG, 0,
+                                     pdu->e_token_length + 1);
     if (context->ping_handler) {
       coap_lock_callback(context,
                          context->ping_handler(session, pdu, pdu->mid));
+    }
+    if (pong && !coap_add_token(pong, pdu->actual_token.length, pdu->actual_token.s)) {
+      coap_delete_pdu_lkd(pong);
+      pong = NULL;
     }
     if (pong) {
       coap_add_option_internal(pong, COAP_SIGNALING_OPTION_CUSTODY, 0, NULL);

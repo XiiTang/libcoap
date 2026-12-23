@@ -587,3 +587,19 @@ The supplied OSCORE exchange regression checks an empty clear fetch, one
 live association and authenticated delivery after a replacement block.
 The consumer exercises split ciphertext, inner block progress, corruption,
 cumulative overflow and cancellation before the fetch write.
+
+## Reliable Pong tokens (Boundless #2431)
+
+Backport [obgm/libcoap #2306](https://github.com/obgm/libcoap/pull/2306),
+merged as 2854f60862b1eceb11b945ec15418416fd9799e6. Retire the backport
+when the selected release contains that fix. In 4.3.5b handle_signaling
+sends Custody with no token, so peers cannot match nonempty Pings on
+Boundless supplied TCP or TLS streams. Reserve the encoded token size plus
+Custody and copy the actual token (RFC 8323 §5.4). Keep the existing Ping
+callback and send path. As with allocation failure, send nothing if copying
+fails and release the unsent PDU.
+
+Use this base's callback, option, session data and context lock interfaces.
+There is no WebSocket CSM capture helper here. tests/test_session.c
+t_session_pong_token captures the dispatched Pong for empty, ordinary and
+extended tokens and checks Custody.

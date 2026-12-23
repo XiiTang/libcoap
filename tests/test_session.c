@@ -183,6 +183,64 @@ csm_accept_write(void *data, const uint8_t *buffer, size_t length,
   return (ssize_t)length;
 }
 
+static ssize_t
+t_capture_pdu(coap_session_t *s, const uint8_t *data, size_t len) {
+  coap_pdu_t *pdu = coap_session_get_app_data(s);
+
+  CU_ASSERT(coap_pdu_parse(s->proto, data, len, pdu));
+  return (ssize_t)len;
+}
+
+static void
+t_check_pong(const uint8_t *token, size_t token_len, int custody) {
+  coap_pdu_t *ping = coap_pdu_init(COAP_MESSAGE_CON, COAP_SIGNALING_CODE_PING, 0, 0);
+  coap_pdu_t *pong = coap_pdu_init(0, 0, 0, 0);
+  coap_opt_iterator_t oi;
+  coap_session_t s;
+
+  CU_ASSERT_PTR_NOT_NULL(ping);
+  CU_ASSERT_PTR_NOT_NULL(pong);
+  if (!ping || !pong)
+    goto done;
+  CU_ASSERT(coap_add_token(ping, token_len, token));
+  if (custody)
+    CU_ASSERT(coap_add_option(ping, COAP_SIGNALING_OPTION_CUSTODY, 0, NULL));
+
+  memset(&s, 0, sizeof(s));
+  s.context = ctx;
+  s.proto = COAP_PROTO_TCP;
+  s.state = COAP_SESSION_STATE_ESTABLISHED;
+  s.nstart = COAP_DEFAULT_NSTART;
+  s.sock.lfunc[COAP_LAYER_SESSION].l_write = t_capture_pdu;
+  coap_session_set_app_data(&s, pong);
+
+  coap_lock_lock(ctx, goto done);
+  coap_dispatch(ctx, &s, ping);
+  coap_lock_unlock(ctx);
+  CU_ASSERT_EQUAL(pong->code, COAP_SIGNALING_CODE_PONG);
+  CU_ASSERT_EQUAL(pong->actual_token.length, token_len);
+  if (token_len && pong->actual_token.length == token_len)
+    CU_ASSERT(memcmp(pong->actual_token.s, token, token_len) == 0);
+  CU_ASSERT_PTR_NOT_NULL(coap_check_option(pong, COAP_SIGNALING_OPTION_CUSTODY, &oi));
+done:
+  coap_delete_pdu(ping);
+  coap_delete_pdu(pong);
+}
+
+static void
+t_session_pong_token(void) {
+  uint8_t token[300];
+  size_t i;
+
+  for (i = 0; i < sizeof(token); i++)
+    token[i] = (uint8_t)(i + 1);
+  t_check_pong(token, 0, 0);
+  t_check_pong(token, 2, 0);
+  t_check_pong(token, 2, 1);
+  t_check_pong(token, COAP_TOKEN_EXT_1B_BIAS, 0);
+  t_check_pong(token, sizeof(token), 1);
+}
+
 /* Decode independently encoded reliable PDUs through supplied I/O. The
  * received callback must see the still-established session before disconnect. */
 static unsigned int ending_seen;
@@ -315,6 +373,7 @@ t_init_session_tests(void) {
   SESSION_TEST(suite, t_session5);
   SESSION_TEST(suite, t_session6);
 #if !COAP_DISABLE_TCP
+  SESSION_TEST(suite, t_session_pong_token);
   SESSION_TEST(suite, t_received_signaling_precedes_disconnect);
 #endif
 
