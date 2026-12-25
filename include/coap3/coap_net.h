@@ -50,7 +50,10 @@
 
 /* Controlled client transport. Install before creating any session. All callbacks
  * execute on the context owner thread. read/write return 0 for would-block,
- * negative for terminal failure. No socket or DNS is created in this mode. */
+ * negative for terminal failure. No socket or DNS is created in this mode.
+ * Writes, the certificate check, the OSCORE replay save and the OSCORE sequence
+ * save can wait, so they run without the global lock and other contexts go on.
+ * Only the owner thread may use this context, so nothing in it changes then. */
 typedef ssize_t (*coap_runtime_read_t)(void *, uint8_t *, size_t, coap_address_t *);
 typedef ssize_t (*coap_runtime_write_t)(void *, const uint8_t *, size_t, const coap_address_t *);
 typedef int (*coap_runtime_verify_t)(void *, const uint8_t *const *, const size_t *, size_t);

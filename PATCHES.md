@@ -603,3 +603,23 @@ Use this base's callback, option, session data and context lock interfaces.
 There is no WebSocket CSM capture helper here. tests/test_session.c
 t_session_pong_token captures the dispatched Pong for empty, ordinary and
 extended tokens and checks Custody.
+
+## Callbacks that wait run without the global lock (Boundless #3376)
+
+libcoap has one lock for the process, and each Boundless connection is one
+context on its own thread. Four supplied callbacks can wait: the certificate
+check, the OSCORE replay save, the OSCORE sequence save, and a write, which
+waits for output room while the connection is released. The patches called
+them with the lock held, so every other context waited too. Call them through
+upstream's `coap_lock_callback_ret_release`, as response admission already is.
+
+Nothing in the context needs checking again afterwards. Only its owner thread
+may use it, and that thread is in the callback. The other callbacks do not
+wait and keep the lock. `save_seq_num_func` belongs to upstream, which holds
+the lock while calling it. That stays for contexts without supplied I/O, which
+several threads may share. Upstream's failure paths are unchanged: a refused
+save or certificate, and a failed or deferred write, return as before.
+
+The libcoap-rs test `a_waiting_callback_leaves_other_clients_running` holds
+each callback until another client has finished an exchange. Boundless repeats
+it through its own connections in `protocols::coap::tests::shared_lock`.

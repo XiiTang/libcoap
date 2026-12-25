@@ -2462,8 +2462,10 @@ tls_verify_call_back(int preverify_ok, X509_STORE_CTX *ctx) {
       out = certs[count++];
       if (i2d_X509(sk_X509_value(chain, i), &out) != length) goto runtime_done;
     }
-    accepted = session->context->runtime_verify(session->context->runtime_io,
-                    (const uint8_t *const *)certs, lengths, count);
+    coap_lock_callback_ret_release(accepted, session->context,
+        session->context->runtime_verify(session->context->runtime_io,
+                                         (const uint8_t *const *)certs, lengths, count),
+        accepted = 0);
   runtime_done:
     for (size_t i = 0; i < count; i++) OPENSSL_free(certs[i]);
     if (!accepted) X509_STORE_CTX_set_error(ctx, X509_V_ERR_CERT_REJECTED);

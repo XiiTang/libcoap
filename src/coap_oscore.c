@@ -644,7 +644,15 @@ encrypt_pdu(coap_session_t *session,
       if (osc_ctx->sender_context->seq > osc_ctx->sender_context->next_seq) {
         /* Only update at ssn_freq rate */
         uint64_t reserved = osc_ctx->sender_context->seq + osc_ctx->ssn_freq;
-        if (!osc_ctx->save_seq_num_func(reserved, osc_ctx->save_seq_num_func_param))
+        int saved;
+        if (session->context->runtime_read) {
+          coap_lock_callback_ret_release(saved, session->context,
+              osc_ctx->save_seq_num_func(reserved, osc_ctx->save_seq_num_func_param),
+              goto error);
+        } else {
+          saved = osc_ctx->save_seq_num_func(reserved, osc_ctx->save_seq_num_func_param);
+        }
+        if (!saved)
           goto error;
         osc_ctx->sender_context->next_seq = reserved;
       }
@@ -1836,12 +1844,17 @@ coap_oscore_decrypt_pdu(coap_session_t *session,
     }
   }
 #endif /* COAP_CLIENT_SUPPORT */
-  if (session->context->runtime_replay &&
-      !session->context->runtime_replay(session->context->runtime_io,
-         rcp_ctx->recipient_id->s, rcp_ctx->recipient_id->length,
-         rcp_ctx->last_seq, rcp_ctx->sliding_window, rcp_ctx->initial_state)) {
-    oscore_roll_back_seq(rcp_ctx);
-    goto error_no_ack;
+  if (session->context->runtime_replay) {
+    int saved;
+    coap_lock_callback_ret_release(saved, session->context,
+        session->context->runtime_replay(session->context->runtime_io,
+            rcp_ctx->recipient_id->s, rcp_ctx->recipient_id->length,
+            rcp_ctx->last_seq, rcp_ctx->sliding_window, rcp_ctx->initial_state),
+        saved = 0);
+    if (!saved) {
+      oscore_roll_back_seq(rcp_ctx);
+      goto error_no_ack;
+    }
   }
   if (inbound) {
     /* The replay state is already persisted. The synchronous reply owns

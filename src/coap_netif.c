@@ -81,8 +81,10 @@ coap_runtime_write(coap_session_t *session, const uint8_t *data, size_t length,
    * belong to the application attempt that entered SSL_write. */
   if (pdu && ctx->runtime_application_write &&
       (session->proto != COAP_PROTO_DTLS || (length && data[0] == 23))) {
-    written = ctx->runtime_application_write(ctx->runtime_io, data, length,
-                &pdu->actual_token, &pdu->runtime_destination, datagram);
+    coap_lock_callback_ret_release(written, ctx,
+        ctx->runtime_application_write(ctx->runtime_io, data, length,
+            &pdu->actual_token, &pdu->runtime_destination, datagram),
+        return -1);
     if (written == COAP_RUNTIME_WRITE_VETO) {
       session->runtime_write_veto = 1;
       /* In DTLS this follows the normal BIO retry path. The vendored
@@ -92,8 +94,11 @@ coap_runtime_write(coap_session_t *session, const uint8_t *data, size_t length,
     return written;
   }
 
-  return ctx->runtime_write(ctx->runtime_io, data, length,
-                            datagram ? &session->addr_info.remote : NULL);
+  coap_lock_callback_ret_release(written, ctx,
+      ctx->runtime_write(ctx->runtime_io, data, length,
+                         datagram ? &session->addr_info.remote : NULL),
+      return -1);
+  return written;
 }
 
 void coap_context_set_runtime_received(coap_context_t *ctx, coap_runtime_received_t received) {
