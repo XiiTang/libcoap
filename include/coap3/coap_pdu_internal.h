@@ -151,6 +151,7 @@ struct coap_pdu_t {
   uint8_t runtime_protected;
   uint8_t runtime_outer_type; /* first fragment type + 1 after settlement */
   uint8_t runtime_observe_ordered;
+  coap_runtime_ignored_t *runtime_ignored;
   uint8_t crit_opt;         /**< Set if unknown critical option for proxy */
   uint16_t max_opt;         /**< highest option number in PDU */
   uint32_t e_token_length;  /**< length of Token space (includes leading

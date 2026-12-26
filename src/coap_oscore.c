@@ -983,6 +983,7 @@ coap_oscore_decrypt_pdu(coap_session_t *session,
   uint64_t runtime_seq = 0, runtime_window = 0;
   uint8_t runtime_initial = 0;
   int runtime_snapshot = 0;
+  int inner_valid = 1;
   coap_pdu_t *decrypt_pdu = NULL;
   coap_pdu_t *plain_pdu = NULL;
   const uint8_t *osc_value; /* value of OSCORE option */
@@ -1733,6 +1734,17 @@ coap_oscore_decrypt_pdu(coap_session_t *session,
   /* PDU code is pseudo plain_pdu token */
   decrypt_pdu->code = plain_pdu->token[0];
 
+  /* Check the authenticated representation before Observe is rewritten or
+   * insertion loses duplicates. Keep replay persistence before refusal. */
+  if (matched && !coap_request) {
+    plain_pdu->code = decrypt_pdu->code;
+    inner_valid = COAP_PDU_IS_RESPONSE(decrypt_pdu) && coap_pdu_parse_opt(plain_pdu);
+    if (!inner_valid)
+      goto persist_replay;
+    decrypt_pdu->runtime_ignored = plain_pdu->runtime_ignored;
+    plain_pdu->runtime_ignored = NULL;
+  }
+
   /* Copy inner decrypted options across */
   coap_option_iterator_init(plain_pdu, &opt_iter, COAP_OPT_ALL);
   while ((opt = coap_option_next(&opt_iter))) {
@@ -1836,6 +1848,7 @@ coap_oscore_decrypt_pdu(coap_session_t *session,
     }
   }
 #endif /* COAP_CLIENT_SUPPORT */
+persist_replay:
   if (session->context->runtime_replay &&
       !session->context->runtime_replay(session->context->runtime_io,
          rcp_ctx->recipient_id->s, rcp_ctx->recipient_id->length,
@@ -1861,12 +1874,7 @@ coap_oscore_decrypt_pdu(coap_session_t *session,
     /* An authenticated input can be persisted even if message admission
      * refuses it. Do not roll back the persisted replay window. */
     runtime_snapshot = 0;
-    /* Validate the authenticated bytes before accepting a reconstructed
-     * response. Plaintext uses the Code byte as a one-byte pseudo-token.
-     * In particular, check the original Observe option before replacing it
-     * with the low bytes of the Partial IV. */
-    plain_pdu->code = decrypt_pdu->code;
-    if (!COAP_PDU_IS_RESPONSE(decrypt_pdu) || !coap_pdu_parse_opt(plain_pdu)) {
+    if (!inner_valid) {
       if (decrypt_pdu->type == COAP_MESSAGE_CON)
         coap_send_rst_lkd(session, decrypt_pdu);
       coap_handle_event_lkd(session->context, COAP_EVENT_BAD_PACKET, session);

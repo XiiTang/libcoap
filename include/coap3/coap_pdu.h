@@ -531,6 +531,16 @@ uint8_t *coap_add_data_after(coap_pdu_t *pdu, size_t len);
  * options, payload marker and payload.
  */
 size_t coap_pdu_runtime_used_size(const coap_pdu_t *pdu);
+/* In wire order. Value storage belongs to the PDU. Zero occurrence means overflow. */
+typedef struct coap_runtime_ignored_t {
+  struct coap_runtime_ignored_t *next;
+  coap_bin_const_t value;
+  uint32_t occurrence;
+  uint16_t number;
+  uint8_t repeated;
+} coap_runtime_ignored_t;
+const coap_runtime_ignored_t *coap_pdu_runtime_ignored(const coap_pdu_t *pdu);
+
 /* The admitted OSCORE Observe head has already been ordered by full Partial IV. */
 coap_pdu_type_t coap_pdu_runtime_type(const coap_pdu_t *pdu);
 int coap_pdu_runtime_observe_ordered(const coap_pdu_t *pdu);

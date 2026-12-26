@@ -60,6 +60,7 @@ coap_pdu_clear(coap_pdu_t *pdu, size_t size) {
   pdu->runtime_protected = 0;
   pdu->runtime_outer_type = 0;
   pdu->runtime_observe_ordered = 0;
+  pdu->runtime_ignored = NULL;
   pdu->crit_opt = 0;
   pdu->mid = 0;
   pdu->max_opt = 0;
@@ -209,6 +210,11 @@ coap_delete_pdu_lkd(coap_pdu_t *pdu) {
 #if COAP_OSCORE_SUPPORT
     coap_oscore_free_send_layout(pdu->runtime_oscore_layout);
 #endif
+    while (pdu->runtime_ignored) {
+      coap_runtime_ignored_t *item = pdu->runtime_ignored;
+      pdu->runtime_ignored = item->next;
+      coap_free_type(COAP_STRING, item);
+    }
     coap_delete_binary(pdu->data_free);
     coap_free_type(COAP_PDU, pdu);
   }
@@ -1164,7 +1170,7 @@ bad_ext_token:
 }
 
 static int
-coap_pdu_parse_opt_csm(coap_pdu_t *pdu, uint16_t len) {
+coap_pdu_parse_opt_csm(coap_pdu_t *pdu, uint32_t len) {
   switch ((coap_pdu_signaling_proto_t)pdu->code) {
   case COAP_SIGNALING_CSM:
     switch (pdu->max_opt) {
@@ -1232,7 +1238,7 @@ bad:
 }
 
 static int
-coap_pdu_parse_opt_base(coap_pdu_t *pdu, uint16_t len) {
+coap_pdu_parse_opt_base(coap_pdu_t *pdu, uint32_t len) {
   int res = 1;
 
   switch (pdu->max_opt) {
@@ -1371,6 +1377,34 @@ write_char(char **obp, size_t *len, int c, int printable) {
   return 1;
 }
 
+const coap_runtime_ignored_t *
+coap_pdu_runtime_ignored(const coap_pdu_t *pdu) {
+  return pdu->runtime_ignored;
+}
+
+/* Signaling numbers belong to their code, not the regular option registry. */
+static int
+runtime_singleton(coap_pdu_t *pdu) {
+  if (!COAP_PDU_IS_SIGNALING(pdu))
+    return pdu->max_opt == COAP_OPTION_ETAG ||
+           !coap_option_check_repeatable(pdu->max_opt);
+  switch (pdu->code) {
+  case COAP_SIGNALING_CSM:
+    return pdu->max_opt == COAP_SIGNALING_OPTION_MAX_MESSAGE_SIZE ||
+           pdu->max_opt == COAP_SIGNALING_OPTION_BLOCK_WISE_TRANSFER ||
+           pdu->max_opt == COAP_SIGNALING_OPTION_EXTENDED_TOKEN_LENGTH;
+  case COAP_SIGNALING_RELEASE:
+    return pdu->max_opt == COAP_SIGNALING_OPTION_ALTERNATIVE_ADDRESS ||
+           pdu->max_opt == COAP_SIGNALING_OPTION_HOLD_OFF;
+  case COAP_SIGNALING_PING:
+  case COAP_SIGNALING_PONG:
+  case COAP_SIGNALING_ABORT:
+    return pdu->max_opt == 2;
+  default:
+    return 0;
+  }
+}
+
 int
 coap_pdu_parse_opt(coap_pdu_t *pdu) {
   int good = 1;
@@ -1398,10 +1432,14 @@ coap_pdu_parse_opt(coap_pdu_t *pdu) {
     coap_opt_t *opt = pdu->token + pdu->e_token_length;
     size_t length = pdu->used_size - pdu->e_token_length;
 
+    coap_opt_t *write = opt;
+    coap_option_num_t kept = 0;
+    coap_runtime_ignored_t **tail = &pdu->runtime_ignored;
+    uint32_t occurrence = 0;
+    size_t ignored = 0;
     while (length > 0 && *opt != COAP_PAYLOAD_START) {
-#if (COAP_MAX_LOGGING_LEVEL >= _COAP_LOG_WARN)
+      coap_option_num_t previous = pdu->max_opt;
       coap_opt_t *opt_last = opt;
-#endif
       size_t optsize = next_option_safe(&opt, &length, &pdu->max_opt);
       const uint32_t len =
           optsize ? coap_opt_length((const uint8_t *)opt - optsize) : 0;
@@ -1412,15 +1450,54 @@ coap_pdu_parse_opt(coap_pdu_t *pdu) {
         good = 0;
         break;
       }
-      if (COAP_PDU_IS_SIGNALING(pdu) ?
-          !coap_pdu_parse_opt_csm(pdu, len) :
-          !coap_pdu_parse_opt_base(pdu, len)) {
-        coap_log_warn("coap_pdu_parse: %d.%02d: offset %u option %u has bad length %" PRIu32 "\n",
-                      pdu->code >> 5, pdu->code & 0x1F,
-                      (int)(opt_last - pdu->token - pdu->e_token_length), pdu->max_opt,
-                      len);
-        good = 0;
+      int valid = COAP_PDU_IS_SIGNALING(pdu) ?
+          coap_pdu_parse_opt_csm(pdu, len) : coap_pdu_parse_opt_base(pdu, len);
+      occurrence = previous == pdu->max_opt ? occurrence + 1 : 1;
+      if ((COAP_PDU_IS_RESPONSE(pdu) || COAP_PDU_IS_SIGNALING(pdu)) &&
+          !(pdu->max_opt & 1) &&
+          (!valid || (occurrence > 1 && kept == pdu->max_opt &&
+                      runtime_singleton(pdu)))) {
+        /* Keep one overflow entry to trigger the binding's 128-option
+         * refusal without allocating a node for every subsequent byte. */
+        if (++ignored <= 129) {
+          coap_runtime_ignored_t *item =
+              coap_malloc_type(COAP_STRING, sizeof(*item) + len);
+          if (!item)
+            return 0;
+          item->next = NULL;
+          item->number = pdu->max_opt;
+          item->occurrence = ignored == 129 ? 0 : occurrence;
+          item->repeated = valid;
+          item->value.length = len;
+          item->value.s = (uint8_t *)(item + 1);
+          memcpy(item + 1, opt - len, len);
+          *tail = item;
+          tail = &item->next;
+        }
+        continue;
       }
+      if (!valid) {
+        return 0;
+      }
+      if (write != opt_last) {
+        uint16_t delta = pdu->max_opt - kept;
+        size_t header = coap_opt_encode_size(delta, len) - len;
+        memmove(write + header, opt - len, len);
+        if (!coap_opt_setheader(write, header, delta, len))
+          return 0;
+        write += header + len;
+      } else {
+        write = opt;
+      }
+      kept = pdu->max_opt;
+    }
+    if (ignored) {
+      if (!good)
+        return 0;
+      memmove(write, opt, length);
+      pdu->used_size -= opt - write;
+      opt = write;
+      pdu->max_opt = kept;
     }
 
     if (!good) {

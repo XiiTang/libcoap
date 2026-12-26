@@ -419,3 +419,21 @@ attempts Abort and disconnects on expiry. Report expiry between those
 steps so the opening caller can distinguish it from a transport loss.
 Keep the existing CSM deadline and earlier cancellation. The binding's
 silent peer checks the configured interval, Abort and session failure.
+
+## Elective response options (Boundless #3296)
+
+Adapt upstream fe0097c59d675fb3d0d0d90761fc6fec68425ee2 and
+28cb409c4aedaa8a1e0116b2e64b616f7f85f453 to 4.3.5b. Retire the
+backports on a release containing both. Keep the occurrence evidence
+hook until upstream provides it. Classify both during the checked option
+walk before OSCORE reconstruction, so a bad length precedes repetition
+and occurrence counts include rejected values. Only response ETags are
+singletons. Requests keep their existing rules. Signaling uses its own
+option registry. Preserve critical and malformed packet refusal.
+
+The binding counts ignored and retained options together. Keep the first
+overflow marker beyond the Server's 128 options to bound allocation before
+admission. A failed allocation refuses the PDU. Authenticated inner evidence
+moves to the reconstructed PDU, never from the untrusted outer envelope.
+The binding's elective, signaling and receive-limit regressions and the
+Server's protected peer exercise these paths.
