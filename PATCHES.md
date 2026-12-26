@@ -411,3 +411,11 @@ Use this base's callback, option, session data and context lock interfaces.
 There is no WebSocket CSM capture helper here. tests/test_session.c
 t_session_pong_token captures the dispatched Pong for empty, ordinary and
 extended tokens and checks Custody.
+
+## Report the peer CSM deadline (Boundless #3274)
+
+Upstream clears the timer wait. Our supplied reliable client already
+attempts Abort and disconnects on expiry. Report expiry between those
+steps so the opening caller can distinguish it from a transport loss.
+Keep the existing CSM deadline and earlier cancellation. The binding's
+silent peer checks the configured interval, Abort and session failure.

@@ -1518,6 +1518,7 @@ release_1:
               coap_session_send_pdu(s, abort_pdu);
             coap_delete_pdu_lkd(abort_pdu);
           }
+          coap_handle_event_lkd(ctx, COAP_EVENT_RUNTIME_CSM_TIMEOUT, s);
           coap_session_disconnected_lkd(s, COAP_NACK_NOT_DELIVERABLE);
         }
         s_timeout = 0;

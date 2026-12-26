@@ -65,6 +65,8 @@ typedef enum {
   COAP_EVENT_SESSION_CLOSED    = 0x2002,
   /** Triggered when TCP layer fails  following exchange of CSM information */
   COAP_EVENT_SESSION_FAILED    = 0x2003,
+  /** The supplied reliable client reached its peer CSM deadline. */
+  COAP_EVENT_RUNTIME_CSM_TIMEOUT = 0x2004,
 
   /*
    * (Q-)Block errors
