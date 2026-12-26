@@ -1327,7 +1327,7 @@ coap_pdu_parse_opt_base(coap_pdu_t *pdu, uint32_t len) {
       res = 0;
     break;
   case COAP_OPTION_ECHO:
-    if (len > 40)
+    if (len > 40 || (COAP_PDU_IS_RESPONSE(pdu) && len == 0))
       res = 0;
     break;
   case COAP_OPTION_NORESPONSE:

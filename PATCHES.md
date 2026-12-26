@@ -437,3 +437,11 @@ admission. A failed allocation refuses the PDU. Authenticated inner evidence
 moves to the reconstructed PDU, never from the untrusted outer envelope.
 The binding's elective, signaling and receive-limit regressions and the
 Server's protected peer exercise these paths.
+
+RFC 9175 §2 requires 1–40 bytes. Both v4.3.5b and upstream develop
+check only the upper bound. An empty response Echo can displace the
+usable singleton and prevent challenge handling or subsequent reuse.
+No matching upstream fix found. Reject that length before selecting the
+singleton, leaving request handling unchanged. Recheck at the next update
+and retire when upstream enforces the lower bound. The binding exercises
+both orders and an empty value alone.
