@@ -1312,6 +1312,35 @@ coap_io_prepare_io(coap_context_t *ctx,
   return ret;
 }
 
+#if !COAP_DISABLE_TCP && COAP_CLIENT_SUPPORT
+/* RFC 8323 section 3.3. Never wait for room during a failed opening. */
+static void
+runtime_abort_csm(coap_session_t *s) {
+  coap_pdu_t *abort_pdu = coap_pdu_init(COAP_MESSAGE_CON,
+                                        COAP_SIGNALING_CODE_ABORT, 0, 1);
+  if (abort_pdu) {
+    abort_pdu->session = s;
+    if (coap_pdu_encode_header(abort_pdu, s->proto))
+      coap_session_send_pdu(s, abort_pdu);
+    coap_delete_pdu_lkd(abort_pdu);
+  }
+}
+#endif
+
+void
+coap_session_abandon_runtime_csm(coap_session_t *s) {
+#if !COAP_DISABLE_TCP && COAP_CLIENT_SUPPORT
+  coap_context_t *ctx = s->context;
+  coap_lock_lock(ctx, return);
+  if (ctx->runtime_message_layer && !ctx->csm_timeout_ms &&
+      s->state == COAP_SESSION_STATE_CSM)
+    runtime_abort_csm(s);
+  coap_lock_unlock(ctx);
+#else
+  (void)s;
+#endif
+}
+
 /*
  * return  0 No i/o pending
  *       +ve millisecs to next i/o activity
@@ -1508,16 +1537,7 @@ release_1:
         s_timeout = (ctx->csm_timeout_ms * COAP_TICKS_PER_SECOND) / 1000;
       } else if (s->csm_tx + (ctx->csm_timeout_ms * COAP_TICKS_PER_SECOND) / 1000 <= now) {
         if (ctx->runtime_message_layer) {
-          /* RFC 8323 section 3.3. A missing CSM ends setup even if the
-           * transport cannot take the Abort before disconnect. */
-          coap_pdu_t *abort_pdu = coap_pdu_init(COAP_MESSAGE_CON,
-                                                COAP_SIGNALING_CODE_ABORT, 0, 1);
-          if (abort_pdu) {
-            abort_pdu->session = s;
-            if (coap_pdu_encode_header(abort_pdu, s->proto))
-              coap_session_send_pdu(s, abort_pdu);
-            coap_delete_pdu_lkd(abort_pdu);
-          }
+          runtime_abort_csm(s);
           coap_handle_event_lkd(ctx, COAP_EVENT_RUNTIME_CSM_TIMEOUT, s);
           coap_session_disconnected_lkd(s, COAP_NACK_NOT_DELIVERABLE);
         }
