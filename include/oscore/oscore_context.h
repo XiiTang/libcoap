@@ -144,7 +144,6 @@ struct oscore_association_t {
   oscore_recipient_ctx_t *recipient_ctx;
   coap_pdu_t *sent_pdu;
   coap_bin_const_t *token;
-  coap_bin_const_t *runtime_app_token;
   coap_bin_const_t *aad;
   coap_bin_const_t *nonce;
   coap_bin_const_t *partial_iv;

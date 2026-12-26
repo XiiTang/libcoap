@@ -447,112 +447,6 @@ coap_cancel_observe(coap_session_t *session, coap_binary_t *token,
   return ret;
 }
 
-/*
- * Boundless ends an observation locally at deregistration and sends one
- * notice. It carries no body and builds no upload, so nothing of the
- * observation outlives the forget that follows. Its token is the last
- * registration token saved (the final Block1 block's for a large FETCH),
- * otherwise the token the upstream cancellation would start on.
- */
-static coap_pdu_t *
-runtime_observe_notice(coap_session_t *session, coap_lg_crcv_t *lg_crcv,
-                        coap_pdu_type_t type, int strict) {
-  uint8_t buf[8];
-  coap_opt_filter_t drop_options;
-  coap_pdu_t *pdu;
-  coap_bin_const_t *token = (coap_bin_const_t *)lg_crcv->app_token;
-
-  if (lg_crcv->obs_token) {
-    if (lg_crcv->obs_token_cnt && lg_crcv->obs_token[lg_crcv->obs_token_cnt - 1])
-      token = lg_crcv->obs_token[lg_crcv->obs_token_cnt - 1];
-    else if (lg_crcv->obs_token[0])
-      token = lg_crcv->obs_token[0];
-  }
-  coap_option_filter_clear(&drop_options);
-  coap_option_filter_set(&drop_options, COAP_OPTION_BLOCK1);
-  coap_option_filter_set(&drop_options, COAP_OPTION_SIZE1);
-#if COAP_Q_BLOCK_SUPPORT
-  coap_option_filter_set(&drop_options, COAP_OPTION_Q_BLOCK1);
-#endif /* COAP_Q_BLOCK_SUPPORT */
-  lg_crcv->observe_set = 0;
-#ifdef COAP_RUNTIME_TEST
-  if (strict && session->context->runtime_refuse_close_notice) {
-    session->context->runtime_refuse_close_notice = 0;
-    return NULL;
-  }
-#endif /* COAP_RUNTIME_TEST */
-  pdu = coap_pdu_duplicate_lkd(&lg_crcv->pdu, session, token->length,
-                               token->s, &drop_options);
-  if (!pdu)
-    return NULL;
-
-  pdu->type = type;
-  if (!coap_update_option(pdu, COAP_OPTION_OBSERVE,
-                           coap_encode_var_safe(buf, sizeof(buf),
-                                                COAP_OBSERVE_CANCEL), buf) && strict) {
-    coap_delete_pdu_lkd(pdu);
-    return NULL;
-  }
-  return pdu;
-}
-
-static int
-runtime_cancel_observe(coap_session_t *session, coap_binary_t *token,
-                       coap_pdu_type_t type) {
-  coap_lg_crcv_t *lg_crcv;
-
-  LL_FOREACH(session->lg_crcv, lg_crcv) {
-    if (lg_crcv->observe_set &&
-        ((!token && !lg_crcv->app_token->length) ||
-         (token && coap_binary_equal(token, lg_crcv->app_token)))) {
-      coap_pdu_t *pdu = runtime_observe_notice(session, lg_crcv, type, 0);
-      return pdu && coap_send_internal(session, pdu) != COAP_INVALID_MID;
-    }
-  }
-  return 0;
-}
-
-#ifdef COAP_RUNTIME_TEST
-void
-coap_context_test_refuse_close_notice(coap_context_t *context) {
-  context->runtime_refuse_close_notice = 1;
-}
-#endif /* COAP_RUNTIME_TEST */
-
-int
-coap_session_runtime_close_notices(coap_session_t *session) {
-  coap_lg_crcv_t *lg_crcv;
-  int result = 1;
-
-  coap_lock_lock(session->context, return 0);
-  if (!session->context->runtime_write) {
-    result = 0;
-  } else if (!session->no_observe_cancel) {
-    session->no_observe_cancel = 1;
-    if (session->partial_write) {
-      result = -1;
-    } else {
-      LL_FOREACH(session->lg_crcv, lg_crcv) {
-        if (lg_crcv->observe_set) {
-          coap_pdu_t *notice = runtime_observe_notice(session, lg_crcv, COAP_MESSAGE_NON, 1);
-          int output_failed = 0;
-
-          if (!notice ||
-              coap_send_runtime_close_notice(session, notice, &output_failed) == COAP_INVALID_MID) {
-            if (output_failed) {
-              result = 0;
-              break;
-            }
-            result = 2;
-          }
-        }
-      }
-    }
-  }
-  coap_lock_unlock(session->context);
-  return result;
-}
-
 int
 coap_cancel_observe_lkd(coap_session_t *session, coap_binary_t *token,
                         coap_pdu_type_t type) {
@@ -568,8 +462,6 @@ coap_cancel_observe_lkd(coap_session_t *session, coap_binary_t *token,
                    coap_session_str(session));
     return 0;
   }
-  if (session->context->runtime_read)
-    return runtime_cancel_observe(session, token, type);
 
   LL_FOREACH_SAFE(session->lg_crcv, lg_crcv, q) {
     if (lg_crcv->observe_set) {
@@ -641,9 +533,10 @@ coap_cancel_observe_lkd(coap_session_t *session, coap_binary_t *token,
 }
 
 #if COAP_OSCORE_SUPPORT
-static coap_pdu_t *
-coap_prepare_oscore_retry(coap_session_t *session, coap_pdu_t *pdu,
-                           coap_opt_t *echo, int runtime) {
+coap_mid_t
+coap_retransmit_oscore_pdu(coap_session_t *session,
+                           coap_pdu_t *pdu,
+                           coap_opt_t *echo) {
   coap_lg_crcv_t *lg_crcv;
   uint64_t token_match =
       STATE_TOKEN_BASE(coap_decode_var_bytes8(pdu->actual_token.s,
@@ -667,55 +560,30 @@ coap_prepare_oscore_retry(coap_session_t *session, coap_pdu_t *pdu,
 
     /* Re-send request with new token */
     token = STATE_TOKEN_FULL(lg_crcv->state_token,
-                             runtime ? lg_crcv->retry_counter + 1 : ++lg_crcv->retry_counter);
+                             ++lg_crcv->retry_counter);
     ltoken_len = coap_encode_var_safe8(ltoken, sizeof(token), token);
     /* There could be a Block option in pdu */
     resend_pdu = coap_pdu_duplicate_lkd(pdu, session, ltoken_len,
                                         ltoken, NULL);
     if (!resend_pdu)
-      return NULL;
+      goto error;
     if (echo) {
-      if (runtime) {
-        if (!coap_update_option(resend_pdu, COAP_OPTION_ECHO, coap_opt_length(echo),
-                                 coap_opt_value(echo)))
-          goto error;
-      } else {
-        coap_insert_option(resend_pdu, COAP_OPTION_ECHO, coap_opt_length(echo),
-                           coap_opt_value(echo));
-      }
+      coap_insert_option(resend_pdu, COAP_OPTION_ECHO, coap_opt_length(echo),
+                         coap_opt_value(echo));
     }
-    if (coap_get_data(runtime ? pdu : &lg_crcv->pdu, &data_len, &data)) {
-      if (!runtime && coap_get_block_b(session, resend_pdu, COAP_OPTION_BLOCK1, &block)) {
+    if (coap_get_data(&lg_crcv->pdu, &data_len, &data)) {
+      if (coap_get_block_b(session, resend_pdu, COAP_OPTION_BLOCK1, &block)) {
         if (data_len > block.chunk_size && block.chunk_size != 0) {
           data_len = block.chunk_size;
         }
       }
-      if (!coap_add_data(resend_pdu, data_len, data) && runtime)
-        goto error;
+      coap_add_data(resend_pdu, data_len, data);
     }
 
-    if (runtime)
-      lg_crcv->retry_counter++;
-    return resend_pdu;
+    return coap_send_internal(session, resend_pdu);
   }
-  return NULL;
-
 error:
-  coap_delete_pdu_lkd(resend_pdu);
-  return NULL;
-}
-
-coap_pdu_t *
-coap_prepare_runtime_oscore_retry(coap_session_t *session, coap_pdu_t *pdu,
-                                   coap_opt_t *echo) {
-  return coap_prepare_oscore_retry(session, pdu, echo, 1);
-}
-
-coap_mid_t
-coap_retransmit_oscore_pdu(coap_session_t *session, coap_pdu_t *pdu,
-                           coap_opt_t *echo) {
-  coap_pdu_t *retry = coap_prepare_oscore_retry(session, pdu, echo, 0);
-  return retry ? coap_send_internal(session, retry) : COAP_INVALID_MID;
+  return COAP_INVALID_MID;
 }
 #endif /* COAP_OSCORE_SUPPORT */
 #endif /* COAP_CLIENT_SUPPORT */
@@ -763,24 +631,19 @@ coap_find_lg_xmit_response(const coap_session_t *session,
 }
 #endif /* COAP_SERVER_SUPPORT */
 
-/*
- * Boundless fork: too_large, when not NULL, is set to 1 when a size step, (2)
- * or (3) below, refuses the body. Every other refusal leaves it unset.
- */
 static int
-coap_add_data_large_internal_sized(coap_session_t *session,
-                                  const coap_pdu_t *request,
-                                  coap_pdu_t *pdu,
-                                  coap_resource_t *resource,
-                                  const coap_string_t *query,
-                                  int maxage,
-                                  uint64_t etag,
-                                  size_t length,
-                                  const uint8_t *data,
-                                  coap_release_large_data_t release_func,
-                                  void *app_ptr,
-                                  int single_request, coap_pdu_code_t request_method,
-                                  int *too_large) {
+coap_add_data_large_internal(coap_session_t *session,
+                             const coap_pdu_t *request,
+                             coap_pdu_t *pdu,
+                             coap_resource_t *resource,
+                             const coap_string_t *query,
+                             int maxage,
+                             uint64_t etag,
+                             size_t length,
+                             const uint8_t *data,
+                             coap_release_large_data_t release_func,
+                             void *app_ptr,
+                             int single_request, coap_pdu_code_t request_method) {
 
   ssize_t avail;
   coap_block_b_t block;
@@ -947,8 +810,6 @@ coap_add_data_large_internal_sized(coap_session_t *session,
   if (avail < 16 && ((ssize_t)length > avail || have_block_defined)) {
     /* bad luck, this is the smallest block size */
     coap_log_debug("not enough space, even the smallest block does not fit (2)\n");
-    if (too_large)
-      *too_large = 1;
     goto fail;
   }
 
@@ -1160,8 +1021,6 @@ coap_add_data_large_internal_sized(coap_session_t *session,
       /* chunk size change down */
       if (avail < 16) {
         coap_log_warn("not enough space, even the smallest block does not fit (3)\n");
-        if (too_large)
-          *too_large = 1;
         goto fail;
       }
       blk_size = coap_flsll((long long)avail) - 4 - 1;
@@ -1223,25 +1082,6 @@ fail:
   return 0;
 }
 
-static int
-coap_add_data_large_internal(coap_session_t *session,
-                             const coap_pdu_t *request,
-                             coap_pdu_t *pdu,
-                             coap_resource_t *resource,
-                             const coap_string_t *query,
-                             int maxage,
-                             uint64_t etag,
-                             size_t length,
-                             const uint8_t *data,
-                             coap_release_large_data_t release_func,
-                             void *app_ptr,
-                             int single_request, coap_pdu_code_t request_method) {
-  return coap_add_data_large_internal_sized(session, request, pdu, resource, query,
-                                            maxage, etag, length, data,
-                                            release_func, app_ptr, single_request,
-                                            request_method, NULL);
-}
-
 #if COAP_CLIENT_SUPPORT
 COAP_API int
 coap_add_data_large_request(coap_session_t *session,
@@ -1279,32 +1119,6 @@ coap_add_data_large_request_lkd(coap_session_t *session,
   }
   return coap_add_data_large_internal(session, NULL, pdu, NULL, NULL, -1, 0,
                                       length, data, release_func, app_ptr, 0, 0);
-}
-
-COAP_API int
-coap_add_data_large_runtime_request(coap_session_t *session,
-                                    coap_pdu_t *pdu,
-                                    size_t length,
-                                    const uint8_t *data,
-                                    coap_release_large_data_t release_func,
-                                    void *app_ptr,
-                                    int *too_large) {
-  int ret;
-
-  *too_large = 0;
-  coap_lock_lock(session->context, return 0);
-  if (coap_client_delay_first(session) == 0) {
-    if (release_func) {
-      coap_lock_callback(session->context, release_func(session, app_ptr));
-    }
-    ret = 0;
-  } else {
-    ret = coap_add_data_large_internal_sized(session, NULL, pdu, NULL, NULL, -1, 0,
-                                             length, data, release_func, app_ptr,
-                                             0, 0, too_large);
-  }
-  coap_lock_unlock(session->context);
-  return ret;
 }
 #endif /* ! COAP_CLIENT_SUPPORT */
 
@@ -1675,7 +1489,6 @@ coap_block_check_lg_crcv_timeouts(coap_session_t *session, coap_tick_t now,
 #endif /* COAP_Q_BLOCK_SUPPORT */
     /* Used for Block2 and Q-Block2 */
 check_expire:
-    if (lg_crcv->runtime_multicast == 1) continue;
     if (!lg_crcv->observe_set && lg_crcv->last_used &&
         lg_crcv->last_used + partial_timeout <= now) {
 #if COAP_Q_BLOCK_SUPPORT
@@ -2440,12 +2253,6 @@ coap_block_new_lg_crcv(coap_session_t *session, coap_pdu_t *pdu,
                     pdu->data ?
                     pdu->used_size - (pdu->data - pdu->token) : 0;
 
-  if (session->context->runtime_read) {
-    coap_lg_crcv_t *entry;
-    size_t count = 0;
-    LL_FOREACH(session->lg_crcv, entry) count++;
-    if (count >= 256) return NULL;
-  }
   lg_crcv = coap_malloc_type(COAP_LG_CRCV, sizeof(coap_lg_crcv_t));
 
   if (lg_crcv == NULL)
@@ -2456,8 +2263,6 @@ coap_block_new_lg_crcv(coap_session_t *session, coap_pdu_t *pdu,
                  STATE_TOKEN_BASE(state_token));
   memset(lg_crcv, 0, sizeof(coap_lg_crcv_t));
   lg_crcv->initial = 1;
-  if (session->context->runtime_read && coap_is_mcast(&session->addr_info.remote))
-    lg_crcv->runtime_multicast = 1;
   coap_ticks(&lg_crcv->last_used);
   /* Set up skeletal PDU to use as a basis for all the subsequent blocks */
   memcpy(&lg_crcv->pdu, pdu, sizeof(lg_crcv->pdu));
@@ -3449,8 +3254,6 @@ check_freshness(coap_session_t *session, coap_pdu_t *rcvd, coap_pdu_t *sent,
   coap_opt_iterator_t opt_iter;
   coap_opt_t *opt = coap_check_option(rcvd, COAP_OPTION_ECHO, &opt_iter);
 
-  if (rcvd->runtime_echo_final)
-    return 0;
   if (opt) {
     if (sent || lg_xmit || lg_crcv) {
       /* Need to retransmit original request with Echo option added */
@@ -3926,49 +3729,6 @@ coap_block_build_body_lkd(coap_binary_t *body_data, size_t length,
  * Return: 0 Call application handler
  *         1 Do not call application handler - just sent the next request
  */
-/*
- * The application receives each block as it arrives, so it already holds the
- * earlier blocks of a body libcoap cannot complete.
- */
-static int
-coap_body_streamed(const coap_session_t *session, const coap_block_b_t *block) {
-  return !((session->block_mode & COAP_SINGLE_BLOCK_OR_Q) ||
-           (block->bert && !session->context->runtime_read));
-}
-
-/*
- * Ends a streamed body libcoap cannot complete. Its request learns so at once,
- * by its own token, and nothing is requested again on its behalf; an
- * observation continues with its next notification. Returns 1: the received
- * block is acknowledged and not passed to the application.
- */
-static int
-coap_abandon_streamed_body(coap_session_t *session, coap_lg_crcv_t *lg_crcv,
-                           coap_pdu_t *rcvd) {
-  coap_context_t *context = session->context;
-
-  if (context->nack_handler) {
-    coap_update_token(&lg_crcv->pdu, lg_crcv->app_token->length, lg_crcv->app_token->s);
-    coap_lock_callback(context,
-                       context->nack_handler(session, &lg_crcv->pdu,
-                                             COAP_NACK_BODY_INCOMPLETE,
-                                             lg_crcv->pdu.mid));
-  }
-  coap_send_ack_lkd(session, rcvd);
-  if (lg_crcv->observe_set) {
-    lg_crcv->initial = 1;
-    if (lg_crcv->body_data) {
-      coap_free_type(COAP_STRING, lg_crcv->body_data);
-      lg_crcv->body_data = NULL;
-    }
-    coap_ticks(&lg_crcv->last_used);
-    return 1;
-  }
-  LL_DELETE(session->lg_crcv, lg_crcv);
-  coap_block_delete_lg_crcv(session, lg_crcv);
-  return 1;
-}
-
 int
 coap_handle_response_get_block(coap_context_t *context,
                                coap_session_t *session,
@@ -4004,20 +3764,6 @@ coap_handle_response_get_block(coap_context_t *context,
       continue;
     }
 
-    if (lg_crcv->runtime_multicast == 2 &&
-        !coap_address_equals(&lg_crcv->runtime_peer, &session->addr_info.remote))
-      continue;
-    if (lg_crcv->runtime_multicast == 1) {
-      coap_lg_crcv_t *child = coap_block_new_lg_crcv(session, &lg_crcv->pdu, NULL);
-      if (!child) {
-        coap_handle_event_lkd(context, COAP_EVENT_PARTIAL_BLOCK, session);
-        return 1;
-      }
-      child->runtime_multicast = 2;
-      child->runtime_peer = session->addr_info.remote;
-      LL_PREPEND(session->lg_crcv, child);
-      return coap_handle_response_get_block(context, session, sent, rcvd, COAP_RECURSE_NO);
-    }
     /* lg_crcv found */
 
     if (COAP_RESPONSE_CLASS(rcvd->code) == 2) {
@@ -4134,10 +3880,6 @@ reinit:
             if (block_opt == COAP_OPTION_Q_BLOCK2)
               goto reinit;
 #endif /* COAP_Q_BLOCK_SUPPORT */
-            /* Restarting would send the request again unasked and splice a
-               new representation onto blocks already delivered. */
-            if (coap_body_streamed(session, &block))
-              return coap_abandon_streamed_body(session, lg_crcv, rcvd);
 
             coap_log_warn("Data body updated during receipt - new request started\n");
             if (!(session->block_mode & COAP_BLOCK_SINGLE_BODY))
@@ -4167,15 +3909,11 @@ reinit:
         } else if (lg_crcv->etag_set) {
           /* Cannot handle this change in ETag to not being there */
           coap_log_warn("Not all blocks have ETag option\n");
-          if (coap_body_streamed(session, &block))
-            return coap_abandon_streamed_body(session, lg_crcv, rcvd);
           goto fail_resp;
         }
 
         if (fmt != lg_crcv->content_format) {
           coap_log_warn("Content-Format option mismatch\n");
-          if (coap_body_streamed(session, &block))
-            return coap_abandon_streamed_body(session, lg_crcv, rcvd);
           goto fail_resp;
         }
 #if COAP_Q_BLOCK_SUPPORT
@@ -4214,10 +3952,7 @@ reinit:
             lg_crcv->rec_blocks.latest_payload_set = this_payload_set;
 #endif /* COAP_Q_BLOCK_SUPPORT */
             /* Update list of blocks received */
-            if (!update_received_blocks(&lg_crcv->rec_blocks, block.num,
-                                        block.m || (block.bert && offset + chunk < saved_offset + length))) {
-              if (coap_body_streamed(session, &block))
-                return coap_abandon_streamed_body(session, lg_crcv, rcvd);
+            if (!update_received_blocks(&lg_crcv->rec_blocks, block.num, block.m)) {
               coap_handle_event_lkd(context, COAP_EVENT_PARTIAL_BLOCK, session);
               goto fail_resp;
             }
@@ -4231,10 +3966,7 @@ reinit:
         block.num--;
         /* Only process if not duplicate block */
         if (updated_block) {
-          /* Update last_used to prevent premature timeout during long transfers */
-          coap_ticks(&lg_crcv->last_used);
-
-          if ((session->block_mode & COAP_SINGLE_BLOCK_OR_Q) || (block.bert && !context->runtime_read)) {
+          if ((session->block_mode & COAP_SINGLE_BLOCK_OR_Q) || block.bert) {
             if (size2 < saved_offset + length) {
               size2 = saved_offset + length;
             }
@@ -4286,11 +4018,8 @@ reinit:
               token = STATE_TOKEN_FULL(lg_crcv->state_token, ++lg_crcv->retry_counter);
               len = coap_encode_var_safe8(buf, sizeof(token), token);
               pdu = coap_pdu_duplicate_lkd(&lg_crcv->pdu, session, len, buf, NULL);
-              if (!pdu) {
-                if (coap_body_streamed(session, &block))
-                  return coap_abandon_streamed_body(session, lg_crcv, rcvd);
+              if (!pdu)
                 goto fail_resp;
-              }
 
               if (rcvd->type == COAP_MESSAGE_NON)
                 pdu->type = COAP_MESSAGE_NON; /* Server is using NON */
@@ -4308,13 +4037,10 @@ reinit:
                 (void)coap_get_data(&lg_crcv->pdu, &length, &data);
                 coap_add_data_large_internal(session, NULL, pdu, NULL, NULL, -1, 0, length, data, NULL, NULL, 0, 0);
               }
-              if (coap_send_internal(session, pdu) == COAP_INVALID_MID) {
-                if (coap_body_streamed(session, &block))
-                  return coap_abandon_streamed_body(session, lg_crcv, rcvd);
+              if (coap_send_internal(session, pdu) == COAP_INVALID_MID)
                 goto fail_resp;
-              }
             }
-            if ((session->block_mode & COAP_SINGLE_BLOCK_OR_Q) || (block.bert && !context->runtime_read))
+            if ((session->block_mode & COAP_SINGLE_BLOCK_OR_Q) ||  block.bert)
               goto skip_app_handler;
 
             /* need to put back original token into rcvd */
@@ -4341,7 +4067,7 @@ reinit:
 #if COAP_Q_BLOCK_SUPPORT
 give_to_app:
 #endif /* COAP_Q_BLOCK_SUPPORT */
-          if ((session->block_mode & COAP_SINGLE_BLOCK_OR_Q) || (block.bert && !context->runtime_read)) {
+          if ((session->block_mode & COAP_SINGLE_BLOCK_OR_Q) || block.bert) {
             /* Pretend that there is no block */
             coap_remove_option(rcvd, block_opt);
             if (lg_crcv->observe_set) {
@@ -4576,38 +4302,39 @@ coap_check_code_lg_xmit(const coap_session_t *session,
 #endif /* COAP_SERVER_SUPPORT */
 
 #if COAP_CLIENT_SUPPORT
-const coap_bin_const_t *
-coap_block_app_token(const coap_session_t *session, const coap_pdu_t *pdu) {
+void
+coap_check_update_token(coap_session_t *session, coap_pdu_t *pdu) {
   uint64_t token_match =
       STATE_TOKEN_BASE(coap_decode_var_bytes8(pdu->actual_token.s,
                                               pdu->actual_token.length));
   coap_lg_xmit_t *lg_xmit;
   coap_lg_crcv_t *lg_crcv;
 
-  LL_FOREACH(session->lg_crcv, lg_crcv) {
-    if (coap_binary_equal(&pdu->actual_token, lg_crcv->app_token))
-      return NULL;
-    if (token_match == STATE_TOKEN_BASE(lg_crcv->state_token))
-      return (const coap_bin_const_t *)lg_crcv->app_token;
-  }
-  if (COAP_PDU_IS_REQUEST(pdu)) {
-    LL_FOREACH(session->lg_xmit, lg_xmit) {
-      if (coap_binary_equal(&pdu->actual_token, lg_xmit->b.b1.app_token))
-        return NULL;
-      if (token_match == STATE_TOKEN_BASE(lg_xmit->b.b1.state_token))
-        return (const coap_bin_const_t *)lg_xmit->b.b1.app_token;
+  if (session->lg_crcv) {
+    LL_FOREACH(session->lg_crcv, lg_crcv) {
+      if (coap_binary_equal(&pdu->actual_token, lg_crcv->app_token))
+        return;
+      if (token_match == STATE_TOKEN_BASE(lg_crcv->state_token)) {
+        coap_update_token(pdu, lg_crcv->app_token->length,
+                          lg_crcv->app_token->s);
+        coap_log_debug("Client app version of updated PDU\n");
+        coap_show_pdu(COAP_LOG_DEBUG, pdu);
+        return;
+      }
     }
   }
-  return NULL;
-}
-
-void
-coap_check_update_token(coap_session_t *session, coap_pdu_t *pdu) {
-  const coap_bin_const_t *app = coap_block_app_token(session, pdu);
-  if (app) {
-    coap_update_token(pdu, app->length, app->s);
-    coap_log_debug("Client app version of updated PDU\n");
-    coap_show_pdu(COAP_LOG_DEBUG, pdu);
+  if (COAP_PDU_IS_REQUEST(pdu) && session->lg_xmit) {
+    LL_FOREACH(session->lg_xmit, lg_xmit) {
+      if (coap_binary_equal(&pdu->actual_token, lg_xmit->b.b1.app_token))
+        return;
+      if (token_match == STATE_TOKEN_BASE(lg_xmit->b.b1.state_token)) {
+        coap_update_token(pdu, lg_xmit->b.b1.app_token->length,
+                          lg_xmit->b.b1.app_token->s);
+        coap_log_debug("Client app version of updated PDU\n");
+        coap_show_pdu(COAP_LOG_DEBUG, pdu);
+        return;
+      }
+    }
   }
 }
 #endif /* ! COAP_CLIENT_SUPPORT */
@@ -4624,37 +4351,12 @@ coap_session_test_seed_request_tag(coap_session_t *session, uint32_t seed) {
 }
 #endif /* COAP_RUNTIME_TEST */
 
-/* Resolve a blockwise state's public token without modifying the wire PDU. */
 static int
-runtime_token_matches(coap_session_t *session, const coap_bin_const_t *wire,
-                       const coap_bin_const_t *app) {
-  coap_lg_crcv_t *rcv;
-  coap_lg_xmit_t *xmit;
-  uint64_t base;
-  if (coap_binary_equal(wire, app)) return 1;
-  if (session->context->runtime_message_layer) return 0;
-#if COAP_OSCORE_SUPPORT
-  coap_bin_const_t key = *wire;
-  oscore_association_t *association = oscore_find_association(session, &key);
-
-  if (association && association->runtime_app_token)
-    return coap_binary_equal(association->runtime_app_token, app);
-#endif /* COAP_OSCORE_SUPPORT */
-  base = STATE_TOKEN_BASE(coap_decode_var_bytes8(wire->s, wire->length));
-  LL_FOREACH(session->lg_crcv, rcv)
-    if (coap_binary_equal(rcv->app_token, app) && base == STATE_TOKEN_BASE(rcv->state_token)) return 1;
-  LL_FOREACH(session->lg_xmit, xmit)
-    if (xmit->b.b1.app_token && coap_binary_equal(xmit->b.b1.app_token, app) &&
-        base == STATE_TOKEN_BASE(xmit->b.b1.state_token)) return 1;
-  return 0;
-}
-
-static int
-runtime_token_matches_any(coap_session_t *session, const coap_bin_const_t *wire,
+runtime_token_matches_any(const coap_bin_const_t *wire,
                           const coap_bin_const_t *tokens, size_t count) {
   size_t i;
   for (i = 0; i < count; i++)
-    if (runtime_token_matches(session, wire, &tokens[i])) return 1;
+    if (coap_binary_equal(wire, &tokens[i])) return 1;
   return 0;
 }
 
@@ -4667,26 +4369,22 @@ int
 coap_session_forget_runtime_tokens_lkd(coap_session_t *session,
                                        const coap_bin_const_t *tokens, size_t count) {
   coap_queue_t **link, *q;
-  coap_lg_crcv_t *rcv, *rtmp;
-  coap_lg_xmit_t *xmit, *xtmp;
   size_t i;
-  int removed_con = 0;
-  if (!session->context->runtime_read) return 0;
+  if (!session->context->runtime_message_layer) return 0;
   for (i = 0; i < count; i++)
     if (tokens[i].length > 8) return 0;
   coap_lock_check_locked(session->context);
   if (session->partial_write && session->delayqueue &&
-      runtime_token_matches_any(session, &session->delayqueue->pdu->actual_token, tokens, count))
+      runtime_token_matches_any(&session->delayqueue->pdu->actual_token, tokens, count))
     return 0;
   link = &session->context->sendqueue;
   while ((q = *link)) {
     if (q->session == session &&
-        runtime_token_matches_any(session, &q->pdu->actual_token, tokens, count)) {
+        runtime_token_matches_any(&q->pdu->actual_token, tokens, count)) {
       *link = q->next;
       if (q->next) q->next->t += q->t;
       if (q->pdu->type == COAP_MESSAGE_CON && session->con_active) {
         session->con_active--;
-        removed_con = 1;
       }
       q->next = NULL;
       coap_delete_node_lkd(q);
@@ -4694,37 +4392,17 @@ coap_session_forget_runtime_tokens_lkd(coap_session_t *session,
   }
   link = &session->delayqueue;
   while ((q = *link)) {
-    if (runtime_token_matches_any(session, &q->pdu->actual_token, tokens, count)) {
+    if (runtime_token_matches_any(&q->pdu->actual_token, tokens, count)) {
       *link = q->next; q->next = NULL; coap_delete_node_lkd(q);
     } else link = &q->next;
   }
 #if COAP_OSCORE_SUPPORT
   oscore_association_t *association, *atmp;
   HASH_ITER(hh, session->associations, association, atmp) {
-    if (runtime_token_matches_any(session, association->token, tokens, count))
+    if (runtime_token_matches_any(association->token, tokens, count))
       oscore_delete_association(session, association);
   }
 #endif
-  for (i = 0; i < count; i++) {
-    LL_FOREACH_SAFE(session->lg_xmit, xmit, xtmp) {
-      if (xmit->b.b1.app_token && coap_binary_equal(xmit->b.b1.app_token, &tokens[i])) {
-        LL_DELETE(session->lg_xmit, xmit); coap_block_delete_lg_xmit(session, xmit);
-      }
-    }
-    LL_FOREACH_SAFE(session->lg_crcv, rcv, rtmp) {
-      if (coap_binary_equal(rcv->app_token, &tokens[i])) {
-        LL_DELETE(session->lg_crcv, rcv); coap_block_delete_lg_crcv(session, rcv);
-      }
-    }
-  }
-  /*
-   * As coap_cancel_all_messages: a removed CON frees an NSTART slot. NSTART
-   * governs only unreliable transports, and a stream may be partly written.
-   */
-  if (!session->context->runtime_message_layer &&
-      removed_con && COAP_PROTO_NOT_RELIABLE(session->proto) &&
-      session->state == COAP_SESSION_STATE_ESTABLISHED)
-    coap_session_connected(session);
   return 1;
 }
 
@@ -4737,8 +4415,5 @@ coap_session_forget_runtime_tokens(coap_session_t *session,
   result = coap_session_forget_runtime_tokens_lkd(session, tokens, count);
   coap_lock_unlock(session->context);
   return result;
-}
-void coap_session_set_runtime_peer(coap_session_t *session, const coap_address_t *peer) {
-  if (session->context->runtime_read) session->addr_info.remote = *peer;
 }
 #endif

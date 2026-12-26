@@ -1886,42 +1886,6 @@ coap_oscore_decrypt_pdu(coap_session_t *session,
     if (session->context->runtime_message_layer)
       doing_resp_observe = admitted == 2;
 
-#if COAP_CLIENT_SUPPORT
-    if ((session->block_mode & COAP_BLOCK_USE_LIBCOAP) &&
-        decrypt_pdu->code == COAP_RESPONSE_CODE(401) &&
-        (opt = coap_check_option(decrypt_pdu, COAP_OPTION_ECHO, &opt_iter))) {
-      coap_pdu_t *retry = sent_pdu ?
-          coap_prepare_runtime_oscore_retry(session, sent_pdu, opt) : NULL;
-
-      if (retry) {
-        /* A consumed challenge can still use the old nonce's response slot.
-         * A retry using this wire token refreshes it with its own nonce. */
-        if (!got_resp_piv)
-          association->runtime_response_seen = 1;
-        /* Only the CONs actually removed by cancellation give up credit. */
-        coap_cancel_all_messages(session->context, session, &pdu->actual_token);
-        coap_send_ack_lkd(session, pdu);
-        if (coap_send_internal(session, retry) == COAP_INVALID_MID &&
-            session->context->nack_handler) {
-          coap_check_update_token(session, decrypt_pdu);
-          coap_lock_callback(session->context,
-                             session->context->nack_handler(session, decrypt_pdu,
-                                                            COAP_NACK_RUNTIME_SEND_FAILED,
-                                                            pdu->mid));
-        }
-        goto error_no_ack;
-      }
-      /* The admitted challenge still owns the original dispatch and answer. */
-      decrypt_pdu->runtime_echo_final = 1;
-      /* Dispatch uses the authenticated wire token for message custody.
-       * The response callback needs the application token even if both
-       * native block records expired before this separate reply. */
-      decrypt_pdu->runtime_echo_app_token = association->runtime_app_token;
-      association->runtime_app_token = NULL;
-      doing_resp_observe = 0;
-    }
-#endif /* COAP_CLIENT_SUPPORT */
-
     if (doing_resp_observe && COAP_RESPONSE_CLASS(decrypt_pdu->code) == 2) {
       association->runtime_observe_confirmed = 1;
       association->runtime_observe_sequence = sequence;

@@ -1388,15 +1388,12 @@ static int
 coap_check_send_need_lg_crcv(coap_session_t *session, coap_pdu_t *pdu) {
   coap_opt_iterator_t opt_iter;
 
-  if (!COAP_PDU_IS_REQUEST(pdu))
-    return 0;
-
   if (
 #if COAP_OSCORE_SUPPORT
       session->oscore_encryption ||
 #endif /* COAP_OSCORE_SUPPORT */
-      pdu->type == COAP_MESSAGE_NON ||
-      COAP_PROTO_RELIABLE(session->proto) ||
+      ((pdu->type == COAP_MESSAGE_NON || COAP_PROTO_RELIABLE(session->proto)) &&
+       COAP_PDU_IS_REQUEST(pdu) && pdu->code != COAP_REQUEST_CODE_DELETE) ||
       coap_check_option(pdu, COAP_OPTION_OBSERVE, &opt_iter) ||
 #if COAP_Q_BLOCK_SUPPORT
       coap_check_option(pdu, COAP_OPTION_Q_BLOCK1, &opt_iter) ||
@@ -1785,8 +1782,7 @@ coap_send_lkd(coap_session_t *session, coap_pdu_t *pdu) {
     }
   }
   if (session->sock.flags & COAP_SOCKET_MULTICAST)
-    if (!session->context->runtime_read)
-      coap_address_copy(&session->addr_info.remote, &session->sock.mcast_addr);
+    coap_address_copy(&session->addr_info.remote, &session->sock.mcast_addr);
 
 #if COAP_Q_BLOCK_SUPPORT
   /* See if large xmit using Q-Block1 (but not testing Q-Block1) */
@@ -2066,11 +2062,12 @@ coap_send_internal(coap_session_t *session, coap_pdu_t *pdu) {
   return coap_send_internal_mode(session, pdu, NULL, NULL, 0);
 }
 
-coap_mid_t
-coap_send_runtime_close_notice(coap_session_t *session, coap_pdu_t *pdu,
-                               int *output_failed) {
-  return coap_send_internal_mode(session, pdu, output_failed, NULL, 0);
+#ifdef COAP_RUNTIME_TEST
+void
+coap_context_test_refuse_close_notice(coap_context_t *context) {
+  context->runtime_refuse_close_notice = 1;
 }
+#endif /* COAP_RUNTIME_TEST */
 
 coap_mid_t
 coap_send_runtime_notice(coap_session_t *session, coap_pdu_t *pdu, int close) {
@@ -2813,9 +2810,7 @@ coap_runtime_classify_rst(const coap_session_t *session, const coap_pdu_t *pdu,
       if (coap_queue_entry_matches(q, session, pdu->mid, NULL) &&
           q->pdu->type == COAP_MESSAGE_CON) {
         out->target = COAP_RUNTIME_TARGET_APPLICATION;
-        out->app_token = coap_block_app_token(session, q->pdu);
-        if (!out->app_token)
-          out->app_token = &q->pdu->actual_token;
+        out->app_token = &q->pdu->actual_token;
         return;
       }
     }
@@ -4588,14 +4583,14 @@ coap_dispatch(coap_context_t *context, coap_session_t *session,
        * detected and so the lg_crcv needs to be set up before the sent PDU
        * information is lost.
        *
-       * lg_crcv was not set up if not a CoAP request.
+       * lg_crcv was not set up if not a CoAP request or if DELETE.
        *
        * lg_crcv was always set up in coap_send() if Observe, Oscore and (Q)-Block1
        * options.
        */
       if (sent &&
           !session->context->runtime_message_layer &&
-          !coap_check_send_need_lg_crcv(session, sent->pdu) &&
+          !coap_check_send_need_lg_crcv(session, pdu) &&
           COAP_PDU_IS_REQUEST(sent->pdu)) {
         /*
          * lg_crcv was not set up in coap_send(). It could have been set up

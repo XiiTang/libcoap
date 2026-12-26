@@ -677,7 +677,6 @@ oscore_free_association(oscore_association_t *association) {
   if (association) {
     coap_delete_pdu_lkd(association->sent_pdu);
     coap_delete_bin_const(association->token);
-    coap_delete_bin_const(association->runtime_app_token);
     coap_delete_bin_const(association->aad);
     coap_delete_bin_const(association->nonce);
     coap_delete_bin_const(association->partial_iv);
@@ -692,10 +691,6 @@ coap_session_test_oscore_associations(coap_session_t *session) {
   return HASH_COUNT(session->associations);
 }
 
-void
-coap_context_test_refuse_oscore_snapshot_payload(coap_context_t *context) {
-  context->runtime_refuse_oscore_snapshot_payload = 1;
-}
 #endif /* COAP_RUNTIME_TEST */
 
 oscore_association_t *
@@ -720,43 +715,13 @@ oscore_make_association(coap_session_t *session,
   if (sent_pdu) {
     size_t size;
     const uint8_t *data;
-    int runtime_echo = 0;
-
-#if COAP_CLIENT_SUPPORT
-    runtime_echo = session->type == COAP_SESSION_TYPE_CLIENT &&
-                   session->context->runtime_replay &&
-                   (session->block_mode & COAP_BLOCK_USE_LIBCOAP);
-    if (runtime_echo) {
-      const coap_bin_const_t *app = coap_block_app_token(session, sent_pdu);
-
-      if (app) {
-        association->runtime_app_token = coap_new_bin_const(app->s, app->length);
-        if (!association->runtime_app_token)
-          goto error;
-      }
-    }
-#endif /* COAP_CLIENT_SUPPORT */
 
     association->sent_pdu = coap_pdu_duplicate_lkd(sent_pdu, session,
                                                    token->length, token->s, NULL);
     if (association->sent_pdu == NULL)
       goto error;
     if (coap_get_data(sent_pdu, &size, &data)) {
-      int copied;
-
-#ifdef COAP_RUNTIME_TEST
-      if (runtime_echo && session->context->runtime_refuse_oscore_snapshot_payload) {
-        session->context->runtime_refuse_oscore_snapshot_payload = 0;
-        copied = 0;
-      } else
-#endif /* COAP_RUNTIME_TEST */
-        copied = coap_add_data(association->sent_pdu, size, data);
-      if (!copied && runtime_echo) {
-        /* Keep the security association for the original send. The Echo
-         * path may retry from a complete snapshot only. */
-        coap_delete_pdu_lkd(association->sent_pdu);
-        association->sent_pdu = NULL;
-      }
+      coap_add_data(association->sent_pdu, size, data);
     }
   }
   association->token = coap_new_bin_const(token->s, token->length);

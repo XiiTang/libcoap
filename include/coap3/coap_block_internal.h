@@ -174,8 +174,6 @@ struct coap_lg_xmit_t {
  */
 struct coap_lg_crcv_t {
   struct coap_lg_crcv_t *next;
-  uint8_t runtime_multicast; /* 1 collection template, 2 responder transfer */
-  coap_address_t runtime_peer;
   uint8_t observe[3];    /**< Observe data (if observe_set) (only 24 bits) */
   uint8_t observe_length;/**< Length of observe data */
   uint8_t observe_set;   /**< Set if this is an observe receive PDU */
@@ -393,8 +391,6 @@ int coap_handle_response_get_block(coap_context_t *context,
                                    coap_pdu_t *sent,
                                    coap_pdu_t *rcvd,
                                    coap_recurse_t recursive);
-coap_pdu_t *coap_prepare_runtime_oscore_retry(coap_session_t *session,
-                                               coap_pdu_t *pdu, coap_opt_t *echo);
 coap_mid_t coap_retransmit_oscore_pdu(coap_session_t *session,
                                       coap_pdu_t *pdu,
                                       coap_opt_t *echo);
@@ -546,12 +542,9 @@ int coap_add_data_large_request_lkd(coap_session_t *session,
  * @param session The session.
  * @param pdu     The PDU to to check for updating.
  */
-const coap_bin_const_t *coap_block_app_token(const coap_session_t *session,
-                                            const coap_pdu_t *pdu);
 void coap_check_update_token(coap_session_t *session, coap_pdu_t *pdu);
 #else /* ! COAP_CLIENT_SUPPORT */
 #define coap_check_update_token(a,b)
-#define coap_block_app_token(session, pdu) ((const coap_bin_const_t *)NULL)
 #endif /* ! COAP_CLIENT_SUPPORT */
 
 /** @} */
