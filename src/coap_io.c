@@ -1332,8 +1332,8 @@ coap_session_abandon_runtime_csm(coap_session_t *s) {
 #if !COAP_DISABLE_TCP && COAP_CLIENT_SUPPORT
   coap_context_t *ctx = s->context;
   coap_lock_lock(ctx, return);
-  if (ctx->runtime_message_layer && !ctx->csm_timeout_ms &&
-      s->state == COAP_SESSION_STATE_CSM)
+  /* Native expiry disconnects before release, leaving the CSM state. */
+  if (ctx->runtime_message_layer && s->state == COAP_SESSION_STATE_CSM)
     runtime_abort_csm(s);
   coap_lock_unlock(ctx);
 #else

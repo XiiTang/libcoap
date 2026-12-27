@@ -40,7 +40,7 @@ coap_context_set_runtime_message_layer(coap_context_t *ctx) {
 
 void
 coap_context_set_runtime_csm_timeout_ms(coap_context_t *ctx, uint16_t ms) {
-  if (ctx->runtime_message_layer)
+  if (ctx->runtime_message_layer && ms != 0)
     ctx->csm_timeout_ms = ms;
 }
 

@@ -73,7 +73,7 @@ int coap_context_set_runtime_io(coap_context_t *, void *, coap_runtime_read_t,
                                coap_runtime_write_t, size_t maximum_pdu);
 /* Select application-owned blocks before creating the supplied client session. */
 int coap_context_set_runtime_message_layer(coap_context_t *);
-/* Zero delegates CSM expiry to the supplied session owner. */
+/* Set a finite CSM wait for supplied sessions. Zero leaves it unchanged. */
 void coap_context_set_runtime_csm_timeout_ms(coap_context_t *, uint16_t);
 void coap_session_abandon_runtime_csm(coap_session_t *);
 typedef enum coap_runtime_response_admission_t {

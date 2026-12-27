@@ -417,13 +417,12 @@ extended tokens and checks Custody.
 Upstream clears the timer wait. Our supplied reliable client already
 attempts Abort and disconnects on expiry. Report expiry between those
 steps so the opening caller can distinguish it from a transport loss.
-The supplied owner can now select a finite fallback or delegate expiry
-to its own opening deadline with zero. The ordinary setter clamps to
-10–10000 ms and cannot express either an external deadline or a longer
-fallback. On external retirement still awaiting CSM, attempt Abort before
-release without reporting a second timeout. Other contexts retain their
-defaults. Keep until the library supports owner-driven establishment.
-The binding tests both the configured expiry and external retirement.
+Boundless sets a finite 20000 ms wait before polling. The ordinary setter
+clamps at 10000 ms. Keep ordinary contexts unchanged. On earlier caller
+retirement attempt Abort only if still waiting for CSM. Upstream release
+does not send it. Native expiry already disconnects and leaves that state.
+The binding checks one Abort on either path and none after readiness.
+Retire when upstream supports this wait and missing-CSM handling.
 
 ## Elective response options (Boundless #3296)
 
