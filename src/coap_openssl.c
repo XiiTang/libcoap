@@ -574,6 +574,11 @@ typedef struct coap_ssl_data {
   unsigned pdu_len;
   unsigned peekmode;
   coap_tick_t timeout;
+  SSL *initial_read;
+  unsigned read_depth;
+  uint8_t established;
+  uint8_t allow_alert;
+  uint8_t rejected;
 } coap_ssl_data;
 
 static int
@@ -634,6 +639,18 @@ coap_dgram_write(BIO *a, const char *in, int inl) {
   coap_ssl_data *data = (coap_ssl_data *)BIO_get_data(a);
 
   if (data && data->session) {
+    if (data->rejected) {
+      coap_context_t *ctx = data->session->context;
+      const uint8_t *wire = (const uint8_t *)in;
+      BIO_clear_retry_flags(a);
+      if (coap_take_runtime_alert(&data->allow_alert, wire, inl) &&
+          data->initial_read && data->session->tls == data->initial_read &&
+          SSL_get_wbio(data->initial_read) == a && coap_netif_available(data->session) &&
+          ctx && ctx->runtime_alert && ctx->runtime_alert(ctx->runtime_io, wire, (size_t)inl))
+        return inl;
+      errno = ECONNRESET;
+      return -1;
+    }
     if (!coap_netif_available(data->session)
 #if COAP_SERVER_SUPPORT
         && data->session->endpoint == NULL
@@ -2445,6 +2462,7 @@ tls_verify_call_back(int preverify_ok, X509_STORE_CTX *ctx) {
    * callback and pass the peer's complete presented chain, never only its CN. */
   if (session && session->context->runtime_verify) {
     int accepted = 0;
+    coap_ssl_data *initial = NULL;
     size_t count = 0, lengths[16];
     uint8_t *certs[16] = {0};
     STACK_OF(X509) *chain = SSL_get_peer_cert_chain(ssl);
@@ -2462,11 +2480,29 @@ tls_verify_call_back(int preverify_ok, X509_STORE_CTX *ctx) {
       out = certs[count++];
       if (i2d_X509(sk_X509_value(chain, i), &out) != length) goto runtime_done;
     }
+    /* Capture the phase before the verifier reports a terminal failure.
+     * The write-alert notification runs AFTER do_dtls1_write. */
+    if (session->proto == COAP_PROTO_DTLS && session->tls == ssl &&
+        session->state == COAP_SESSION_STATE_HANDSHAKE &&
+        session->context->runtime_alert && !SSL_is_server(ssl) &&
+        SSL_get_state(ssl) == TLS_ST_CR_CERT && SSL_version(ssl) == DTLS1_2_VERSION &&
+        SSL_get_rbio(ssl) && SSL_get_wbio(ssl) == SSL_get_rbio(ssl) &&
+        !BIO_wpending(SSL_get_wbio(ssl))) {
+      coap_ssl_data *bio = BIO_get_data(SSL_get_rbio(ssl));
+      if (bio && bio->session == session && bio->initial_read == ssl && !bio->rejected)
+        initial = bio;
+    }
     accepted = session->context->runtime_verify(session->context->runtime_io,
                     (const uint8_t *const *)certs, lengths, count);
   runtime_done:
     for (size_t i = 0; i < count; i++) OPENSSL_free(certs[i]);
-    if (!accepted) X509_STORE_CTX_set_error(ctx, X509_V_ERR_CERT_REJECTED);
+    if (accepted != 1) {
+      X509_STORE_CTX_set_error(ctx, X509_V_ERR_CERT_REJECTED);
+      if (accepted == -1 && initial && initial->initial_read == ssl) {
+        initial->rejected = 1;
+        initial->allow_alert = 1;
+      }
+    }
     return accepted == 1;
   }
 
@@ -3655,6 +3691,12 @@ void
 coap_dtls_free_session(coap_session_t *session) {
   SSL *ssl = (SSL *)session->tls;
   if (ssl) {
+    BIO *rbio = SSL_get_rbio(ssl);
+    coap_ssl_data *data = rbio ? BIO_get_data(rbio) : NULL;
+    if (data) {
+      data->initial_read = NULL;
+      data->allow_alert = 0;
+    }
     if (!SSL_in_init(ssl) && !(SSL_get_shutdown(ssl) & SSL_SENT_SHUTDOWN)) {
       int r = SSL_shutdown(ssl);
       if (r == 0)
@@ -3844,7 +3886,19 @@ coap_dtls_receive(coap_session_t *session, const uint8_t *data, size_t data_len)
 retry:
 #endif /* OPENSSL_VERSION_NUMBER >= 0x30000000L */
   ERR_clear_error();
+  /* Nested entry invalidates the outer frame. Never carry permission
+   * into another read, a delayed dispatch, timeout or SSL_shutdown. */
+  ssl_data->read_depth++;
+  ssl_data->initial_read = ssl_data->read_depth == 1 && !ssl_data->established && in_init &&
+                           session->state == COAP_SESSION_STATE_HANDSHAKE &&
+                           session->context->runtime_alert ? ssl : NULL;
+  ssl_data->allow_alert = 0;
   r = SSL_read(ssl, pdu, (int)sizeof(pdu));
+  ssl_data->read_depth--;
+  if (SSL_is_init_finished(ssl))
+    ssl_data->established = 1;
+  ssl_data->initial_read = NULL;
+  ssl_data->allow_alert = 0;
   if (r > 0) {
     coap_log_debug("*  %s: dtls:  recv %4d bytes\n",
                    coap_session_str(session), r);

@@ -105,6 +105,9 @@ coap_runtime_write(coap_session_t *session, const uint8_t *data, size_t length,
 void coap_context_set_runtime_received(coap_context_t *ctx, coap_runtime_received_t received) {
   ctx->runtime_received = received;
 }
+void coap_context_set_runtime_alert(coap_context_t *ctx, coap_runtime_alert_t alert) {
+  ctx->runtime_alert = alert;
+}
 void coap_context_set_runtime_verify(coap_context_t *ctx, coap_runtime_verify_t verify) {
   ctx->runtime_verify = verify;
 }

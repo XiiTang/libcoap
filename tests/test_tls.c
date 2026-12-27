@@ -110,6 +110,28 @@ t_tls2(void) {
   CU_ASSERT(version.type == v->type);
 }
 
+static void
+t_runtime_initial_alert(void) {
+  uint8_t record[16] = {21, 0xfe, 0xfd, 0, 0, 0, 0, 0, 0, 0, 7, 0, 2, 2, 42, 0};
+  uint8_t once = 1;
+  int i;
+  CU_ASSERT(coap_take_runtime_alert(&once, record, 15));
+  CU_ASSERT(!coap_take_runtime_alert(&once, record, 15));
+  for (i = 0; i < 15; i++) {
+    if (i >= 5 && i <= 10)
+      continue;
+    once = 1;
+    record[i] ^= 1;
+    CU_ASSERT(!coap_take_runtime_alert(&once, record, 15));
+    record[i] ^= 1;
+    CU_ASSERT(!coap_take_runtime_alert(&once, record, 15));
+  }
+  once = 1;
+  CU_ASSERT(!coap_take_runtime_alert(&once, record, 16));
+  once = 1;
+  CU_ASSERT(!coap_take_runtime_alert(&once, record, 14));
+}
+
 static int
 t_tls_tests_create(void) {
   coap_startup();
@@ -136,6 +158,7 @@ t_init_tls_tests(void) {
 
   TLS_TEST(suite, t_tls1);
   TLS_TEST(suite, t_tls2);
+  TLS_TEST(suite, t_runtime_initial_alert);
 
   return suite;
 }

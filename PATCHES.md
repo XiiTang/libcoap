@@ -449,3 +449,20 @@ No matching upstream fix found. Reject that length before selecting the
 singleton, leaving request handling unchanged. Recheck at the next update
 and retire when upstream enforces the lower bound. The binding exercises
 both orders and an empty value alone.
+
+## One initial DTLS certificate refusal (Boundless #1037)
+
+Upstream v4.3.5b sends OpenSSL BIO writes through the session and marks
+a refused write retryable. Supplied I/O may already have stopped because
+the verifier selected the opening failure. Only an opt-in leaf rejection
+can offer a standalone initial DTLS 1.2 bad_certificate record directly
+to its original owner. Consume even on mismatch, invalidate on nested
+reads, return or release, and do not request retries on that failed
+handshake. Preserve the verifier refusal and normal upstream timeout,
+shutdown and free paths. No alert construction, new poll or delivery
+assurance. Other sessions keep the original BIO path.
+
+CUnit t_runtime_initial_alert checks the record fields, mixed and short
+writes and single consumption. The boundless CoAP direct and SOCKS tests
+exercise the selected failure and actual OpenSSL datagram through
+libcoap-rs controlled I/O. Retire with this supplied transport requirement.

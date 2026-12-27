@@ -29,6 +29,17 @@
  * @{
  */
 
+/* Consume on the first BIO write, including ambiguous or mixed output.
+ * Only one complete plaintext DTLS 1.2 fatal bad_certificate is eligible. */
+static inline int
+coap_take_runtime_alert(uint8_t *allowed, const uint8_t *p, int n) {
+  int once = *allowed;
+  *allowed = 0;
+  return once && n == 15 && p && p[0] == 21 && p[1] == 0xfe && p[2] == 0xfd &&
+         p[3] == 0 && p[4] == 0 && p[11] == 0 && p[12] == 2 &&
+         p[13] == 2 && p[14] == 42;
+}
+
 /**
  * Queue entry
  */
@@ -52,6 +63,7 @@ struct coap_context_t {
   coap_runtime_read_t runtime_read;
   coap_runtime_write_t runtime_write;
   coap_runtime_verify_t runtime_verify;
+  coap_runtime_alert_t runtime_alert;
   coap_runtime_replay_t runtime_replay;
   coap_runtime_received_t runtime_received;
   size_t runtime_maximum_pdu;

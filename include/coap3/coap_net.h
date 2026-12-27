@@ -53,6 +53,9 @@
  * negative for terminal failure. No socket or DNS is created in this mode. */
 typedef ssize_t (*coap_runtime_read_t)(void *, uint8_t *, size_t, coap_address_t *);
 typedef ssize_t (*coap_runtime_write_t)(void *, const uint8_t *, size_t, const coap_address_t *);
+/* Verify returns 1 for acceptance, 0 for refusal or -1 for refusal with
+ * one opportunity to write OpenSSL's initial bad_certificate datagram. */
+typedef int (*coap_runtime_alert_t)(void *, const uint8_t *, size_t);
 typedef int (*coap_runtime_verify_t)(void *, const uint8_t *const *, const size_t *, size_t);
 typedef enum coap_runtime_target_t {
   COAP_RUNTIME_TARGET_UNMATCHED = 0,
@@ -141,6 +144,7 @@ int coap_pdu_insert_runtime_echo(coap_pdu_t *, const uint8_t *, size_t);
 int coap_session_runtime_measure(coap_session_t *, coap_pdu_t *, int tag,
                                  const uint8_t *data, size_t length,
                                  size_t *maximum, size_t *observed);
+void coap_context_set_runtime_alert(coap_context_t *, coap_runtime_alert_t);
 void coap_context_set_runtime_verify(coap_context_t *, coap_runtime_verify_t);
 void coap_context_set_runtime_replay(coap_context_t *, coap_runtime_replay_t);
 int coap_context_restore_runtime_replay(coap_context_t *, const uint8_t *, size_t,
